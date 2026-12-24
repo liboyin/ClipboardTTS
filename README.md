@@ -105,7 +105,7 @@ Mutation evidence for code under XCTest runs through `scripts/run-mutants.py SPE
 - `scripts/run-mutants.py --help` owns the reference: the spec, what a run tests, interrupts and deadlines, the verdicts, the exit codes and `results.json`.
 - Exit 0 means that every mutant received a verdict, not that every mutant was killed. Read `results.json` and each mutant's log.
 - `--jobs 4` runs the mutants over four copies at the same time, each with a control of its own. The merged `results.json` counts only if every selected mutant was judged once.
-- `--evidence FILE` writes the replacements and the failures in the form that a completion record holds, without paths of the machine. Read each failure before you accept the kill.
+- `--evidence FILE` writes a new file with the diff and one failure of each mutant, in the form that a completion record holds. Read each failure before you accept the kill.
 
 ### Verifying the runner
 

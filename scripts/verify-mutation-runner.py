@@ -841,13 +841,13 @@ def a_run_with_jobs_fails_like_the_worst_of_them(root):
 @case
 def jobs_count_only_if_they_judged_every_mutant_of_one_candidate(root):
     runner = load_runner()
-    whole = {"complete": False, "exit": 1, "error": "unset", "head": "h", "spec_sha256": "s", "tests": ["T"],
+    whole = {"complete": False, "exit": 1, "error": "unset", "head": "h", "spec_sha256": "s", "target_sha256": "t", "tests": ["T"],
              "deadlines": {}, "selected": ["a", "b"], "control": None, "mutants": []}
 
     def merged(first=None, second=None, codes=(0, 0), names=("a", "b")):
         out = root / str(len(list(root.iterdir())))
         for job, (name, change) in enumerate(zip(names, (first, second)), 1):
-            part = {**whole, "complete": True, "exit": 0, "error": None, "target_sha256": "t", "selected": [name],
+            part = {**whole, "complete": True, "exit": 0, "error": None, "selected": [name],
                     "control": {"verdict": "SURVIVED", "details": []},
                     "mutants": [{"name": name, "verdict": "KILLED", "details": ["S t"], "log": f"logs/{name}.log"}]}
             (out / "jobs" / str(job)).mkdir(parents=True)
@@ -865,6 +865,8 @@ def jobs_count_only_if_they_judged_every_mutant_of_one_candidate(root):
             ({"second": {"target_sha256": "other"}}, "job 2 tested another candidate: target_sha256 differs"),
             ({"first": {"head": "other"}}, "job 1 tested another candidate: head differs"),
             ({"first": {"spec_sha256": "other"}}, "job 1 tested another candidate: spec_sha256 differs"),
+            ({"second": {"tests": ["U"]}}, "job 2 tested another candidate: tests differs"),
+            ({"second": {"deadlines": {"test_run": 1}}}, "job 2 tested another candidate: deadlines differs"),
             ({"names": ("a", "a")}, "did not judge every selected mutant exactly once"),
             ({"second": {"mutants": []}}, "did not judge every selected mutant exactly once"),
             ({"names": ("a", "c")}, "did not judge every selected mutant exactly once")):
@@ -943,8 +945,10 @@ control: SURVIVED
 
 mutant: two
 in project.yml
+@@ -1 +0,0 @@
 -name: SPEC_ORIGINAL
 in Sources/Target.swift
+@@ -1 +1,2 @@
 -let value = ORIGINAL
 +let value = KILL
 +let other = 1
@@ -952,26 +956,30 @@ KILLED: ClipboardTTSAppTests.ASuite testGuard (A.swift:9): XCTAssertTrue failed
 
 mutant: survive
 in Sources/Target.swift
--ORIGINAL
-+SURVIVOR
+@@ -1 +1 @@
+-let value = ORIGINAL
++let value = SURVIVOR
 SURVIVED
 
 mutant: talk
 in Sources/Target.swift
--ORIGINAL
-+TALKATIVE
+@@ -1 +1 @@
+-let value = ORIGINAL
++let value = TALKATIVE
 KILLED: ClipboardTTSAppTests.ASuite testGuard (A.swift:9): {message[:300]}…
 
 mutant: crash
 in Sources/Target.swift
--ORIGINAL
-+SUMMARIZED
+@@ -1 +1 @@
+-let value = ORIGINAL
++let value = SUMMARIZED
 KILLED: ClipboardTTSAppTests.ASuite testCrashes: no assertion failed; Xcode's summary names the test
 
 mutant: build
 in Sources/Target.swift
--ORIGINAL
-+BUILD
+@@ -1 +1 @@
+-let value = ORIGINAL
++let value = BUILD
 BUILD-FAILED: Target.swift:1:1: error: expected declaration
 """, texts[0]
 
@@ -986,32 +994,79 @@ def evidence_quotes_the_same_failure_whatever_order_the_tests_ran_in(_root):
         assert runner.quoted_failure(log, ["M.ASuite testA", "M.BSuite testB"]) == "M.ASuite testA (A.swift:1): a", log
         assert runner.quoted_failure(log, ["M.ACrash testC", "M.BSuite testB"]) == "M.BSuite testB (B.swift:3): b", log
     assert "no assertion failed" in runner.quoted_failure(crash, ["M.ACrash testC"])
-    shown = runner.replacement({"old": "a\nkeep\nb\n", "new": "a2\nmore\nkeep\nb2\n"})
-    assert shown == ["-a", "+a2", "+more", "-b", "+b2"], shown
-    assert runner.replacement({"old": "a\n", "new": "a"}) == ['-"a\\n"', '+"a"']
 
 
 @case
-def evidence_is_never_stale_and_never_costs_another_file(root):
+def evidence_gives_each_tested_file_back(root):
+    # The same replacement of two equal lines is two mutants, and text can differ in what no eye sees.
+    runner = load_runner()
+    texts = ["guard\nother\nguard\n", "g\nother\nguard\n", "guard\nother\ng\n", "guard\nother\nguard", "guard \nother\nguard\n",
+             "guard\r\nother\nguard\n", "guard\u2028other\nguard\n", "", "\n", "guard\n\nother\nguard\n"]
+
+    def patched(old, new):
+        diff = "--- f\n+++ f\n" + "".join(line + "\n" for line in runner.file_diff(old, new))
+        (root / "f").write_bytes(old.encode())
+        (root / "p").write_bytes(diff.encode())
+        subprocess.run(["patch", "-s", "--binary", "-i", "p", "f"], cwd=root, check=True, capture_output=True)
+        return (root / "f").read_bytes().decode() if (root / "f").exists() else ""
+
+    for old in texts:
+        shown = {new: tuple(runner.file_diff(old, new)) for new in texts if new != old}
+        assert len(set(shown.values())) == len(shown), f"two mutants of {old!r} read alike: {shown}"
+        for new in shown:
+            assert patched(old, new) == new, (old, new, shown[new])
+    repo, tools = make_repo(root, "first\nlet value = ORIGINAL\nsecond\nlet value = ORIGINAL\n")
+    edits = [{"name": f"{place}", "edits": [{"path": "Sources/Target.swift", "old": f"{place}\nlet value = ORIGINAL",
+                                             "new": f"{place}\nlet value = KILL"}]} for place in ("first", "second")]
+    file = root / "evidence.txt"
+    result, _, _ = run_runner(root, repo, tools, edits, extra=("--evidence", str(file)))
+    assert result.returncode == 0, result.stderr
+    text = file.read_text()
+    assert "@@ -2 +2 @@\n-let value = ORIGINAL\n+let value = KILL\n" in text and "@@ -4 +4 @@\n-let value" in text, text
+
+
+@case
+def messages_lose_every_recognizable_path_of_the_machine(_root):
+    runner = load_runner()
+    for message, expected in (
+            ("at /Users/a/b.swift:3, then", "at <path>, then"),
+            ('("file:///Users/a/My%20Work/T.swift")', '("<path>")'),
+            ("see file://localhost/private/x.txt now", "see <path> now"),
+            ("'/Users/a/My Projects/T.swift' and \"/tmp/b c\" stay", "'<path>' and \"<path>\" stay"),
+            ("`/Volumes/My Disk/x` 'and' 'more'", "`<path>` 'and' 'more'"),
+            ("https://a.test/usr/x, http://b.test/Users/a and wss://c.test/tmp/", ) * 2,
+            ('("/v1/models") is not "/usr"', ) * 2,
+            ("/Users/a/My Projects/T.swift:3:9: error: no", "T.swift:3:9: error: no")):
+        assert runner.without_machine_paths(message) == expected, (message, runner.without_machine_paths(message))
+
+
+@case
+def evidence_never_replaces_a_file_or_meets_the_runner_s_own(root):
     repo, tools = make_repo(root)
     file, kill = root / "evidence.txt", [mutant("kill", "KILL")]
-    run_runner(root, repo, tools, kill, extra=("--evidence", str(file)))
-    assert file.read_text().startswith("Mutation evidence of candidate "), file.read_text()
-    # An incomplete run, and one refused before its control, leave none, not even the earlier one.
-    result, _, _ = run_runner(root, repo, tools, [mutant("stop", "INTERRUPT")], extra=("--evidence", str(file)))
-    assert result.returncode == 2 and not file.exists(), (result.returncode, result.stderr)
-    run_runner(root, repo, tools, kill, extra=("--evidence", str(file)))
-    result, _, _ = run_runner(root, repo, tools, kill, extra=("--evidence", str(file), "--only", "unknown"))
-    assert result.returncode == 2 and not file.exists(), (result.returncode, result.stderr)
-    file.write_text("notes of mine")
+    result, out, _ = run_runner(root, repo, tools, kill, extra=("--evidence", str(file)))
+    first = file.read_text()
+    assert result.returncode == 0 and first.startswith("Mutation evidence of candidate "), (result.stderr, first)
     link = root / "link.txt"
     link.symlink_to(root / "nowhere.txt")
-    for path, reason in ((file, "was not written by this runner"), (link, "was not written by this runner"),
-                         (root, "was not written by this runner"), (root / "none" / "e.txt", "does not exist"),
-                         (repo / "e.txt", "must lie outside the repository")):
+    for path, reason in ((file, "already exists"), (link, "already exists"), (root, "already exists"),
+                         (root / "none" / "e.txt", "does not exist"), (repo / "e.txt", "must lie outside the repository"),
+                         (out / "results.json", "must lie outside --out"), (out / "copy" / "e.txt", "must lie outside --out")):
         result, _, runs = run_runner(root, repo, tools, kill, extra=("--evidence", str(path)))
         assert result.returncode == 2 and reason in result.stderr and runs == [], (path, result.stderr, runs)
-    assert file.read_text() == "notes of mine" and link.is_symlink() and not (repo / "e.txt").exists()
+    assert file.read_text() == first and link.is_symlink() and not (repo / "e.txt").exists()
+    # An incomplete run leaves none.
+    result, _, _ = run_runner(root, repo, tools, [mutant("stop", "INTERRUPT")], extra=("--evidence", str(root / "new.txt")))
+    assert result.returncode == 2 and not (root / "new.txt").exists(), (result.returncode, result.stderr)
+
+
+@case
+def jobs_start_only_if_every_edit_applies(root):
+    repo, tools = make_repo(root)
+    result, out, runs = run_runner(root, repo, tools, [mutant("kill", "KILL"), {"name": "missing", "edits": [
+        {"path": "Sources/Target.swift", "old": "ABSENT", "new": "x"}]}], extra=("--jobs", "2"))
+    assert result.returncode == 2 and "mutant missing: old text occurs 0 times" in result.stderr, result.stderr
+    assert runs == [] and not (out / "jobs").exists(), "a job started although an edit does not apply"
 
 
 @case

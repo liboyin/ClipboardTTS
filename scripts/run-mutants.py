@@ -39,7 +39,8 @@ DIR (--out)
     symlink among the children the runner owns. The previous results.json and logs are removed before
     the spec is read (claim_output).
 
-    With --jobs, each job has all of this in DIR/jobs/N instead, and DIR holds the merged results.json.
+    With --jobs, each job has all of this in DIR/jobs/N instead. DIR holds the merged results.json and an
+    untouched copy of the candidate.
 
 WHAT A RUN TESTS
     The copy holds every indexed path as the working tree holds it, whatever HEAD, an export attribute
@@ -58,9 +59,9 @@ WHAT A RUN TESTS
 
 JOBS (--jobs)
     Each job is this runner over its own share of the mutants, with its own copy and its own control. A run
-    of one mutant needs no jobs. The runner checks that every job tested the same candidate from the same
-    spec, and that together they judged each selected mutant exactly once. Otherwise it exits 2
-    (merge_jobs). An interrupt is passed on to every job, and the runner waits until each has restored its
+    of one mutant needs no jobs. Every edit is checked before the first job starts. The runner then checks
+    that every job tested the candidate of DIR/copy from the same spec, and that together they judged each
+    selected mutant exactly once. Otherwise it exits 2 (merge_jobs). An interrupt is passed on to every job, and the runner waits until each has restored its
     copy (run_jobs). More jobs make each test run slower, so choose a number that the machine carries: a test
     that then exceeds one of its own waits reads as a kill.
 
@@ -118,11 +119,14 @@ RESULTS
     written once the jobs have started, even if one of them was refused.
 
 EVIDENCE (--evidence)
-    A complete run writes each selected mutant with its replacement and its verdict to FILE, in the form
-    that a completion record holds. A kill quotes one failing assertion, of the first failed test
-    by name, and a path of this machine inside it becomes "<path>". Read each failure before you accept the kill. The replacements
-    are the spec's own text. FILE must lie outside the repository. The evidence of an earlier run at FILE is
-    removed first, and any other file there is refused (claim_evidence).
+    A complete run writes each selected mutant with its verdict to FILE, in the form that a completion
+    record holds. The change is a diff of the candidate with line numbers and without context, which gives
+    the tested file back exactly. A kill quotes one failing assertion, of the first failed test by name.
+    Read each failure before you accept the kill.
+
+    A path of this machine in a message becomes "<path>". One that holds a space is recognized only between
+    quotes or as a file URL, so look for the rest of such a path before you publish a record. FILE must not
+    exist, and it must lie outside the repository and DIR (check_evidence_path).
 """
 
 import argparse
@@ -161,10 +165,12 @@ OWNED_CHILDREN = ("copy", "derived-data", "jobs", "logs", "results.json")
 FAILURE_LINE = re.compile(r"([^/\s:]+:\d+): error: -\[([^\s\]]+ [^\s\]]+)\] : (.*)")
 # The directory of a file that a compiler's message starts with.
 MESSAGE_DIRECTORY = re.compile(r"^/.*/(?=[^/:]+:\d+:)")
-# An absolute path of this machine inside a message. A URL's path does not start one.
-MACHINE_PATH = re.compile(r"(?<![\w/:.])/(?:Applications|Library|Users|Volumes|opt|private|tmp|usr|var)/[^\s\"'`)\],;]*")
+# A path of this machine inside a message, as a file URL or as an absolute path. A web address starts neither.
+# Between quotes it runs to the closing one, so it may hold spaces. Elsewhere a space ends it.
+MACHINE_ROOT = r"(?:file://[^/\s]*/|(?<![\w/:.])/(?:Applications|Library|Users|Volumes|opt|private|tmp|usr|var)/)"
+QUOTED_MACHINE_PATH = re.compile(r"([\"'`])" + MACHINE_ROOT + r".*?\1")
+MACHINE_PATH = re.compile(MACHINE_ROOT + r"[^\s\"'`)\],;]*")
 MESSAGE_LIMIT = 300
-EVIDENCE_HEADING = "Mutation evidence of candidate "
 # A full-bundle test run, build included, took about 50 s from fresh derived data on 2026-09-26 (Xcode
 # 27.0), but a mutant that lets the tests' explicit waits expire, about 577 s if every one did, still ends
 # in a named kill; a run that outlasts all of that is presumed hung.
@@ -664,7 +670,8 @@ def claim_output(out):
 
 def without_machine_paths(message):
     """Returns message fit for a record that is read on other machines: without their paths, and not too long."""
-    message = MACHINE_PATH.sub("<path>", MESSAGE_DIRECTORY.sub("", message))
+    message = QUOTED_MACHINE_PATH.sub(r"\1<path>\1", MESSAGE_DIRECTORY.sub("", message))
+    message = MACHINE_PATH.sub("<path>", message)
     return message if len(message) <= MESSAGE_LIMIT else message[:MESSAGE_LIMIT] + "…"
 
 
@@ -683,29 +690,38 @@ def quoted_failure(log, tests):
     return quoted or f"{tests[0]}: no assertion failed; Xcode's summary names the test"
 
 
-def replacement(edit):
-    """Returns the lines that one edit removes and adds, each in the order of its text."""
-    old, new = edit["old"].splitlines(), edit["new"].splitlines()
-    changed = [line for line in list(difflib.unified_diff(old, new, lineterm="", n=0))[2:] if not line.startswith("@@")]
-    # Text that differs only in its line endings has no line of its own to show.
-    return changed or [f"-{json.dumps(edit['old'])}", f"+{json.dumps(edit['new'])}"]
+def file_diff(old, new):
+    """Returns the lines of a unified diff of two file texts without context, which with old give back new exactly.
+
+    The line numbers belong to it: the same replacement of two equal lines makes two mutants. Lines end at a line
+    feed alone, so a carriage return stays part of its line, and a last line without a line feed is marked as Git
+    marks it.
+    """
+    def lines(text):
+        parts = text.split("\n")
+        return [part + "\n" for part in parts[:-1]] + ([parts[-1]] if parts[-1] else [])
+
+    shown = []
+    for line in list(difflib.unified_diff(lines(old), lines(new), n=0))[2:]:
+        shown += [line[:-1]] if line.endswith("\n") else [line, "\\ No newline at end of file"]
+    return shown
 
 
-def evidence_text(report, mutants, out):
+def evidence_text(report, plans, copy, out):
     """Returns the evidence of a complete run in the form a completion record holds.
 
-    Every selected mutant is there with its exact replacement, whatever its verdict. A kill quotes one failing
-    assertion; one that only Xcode's summary names, such as a crash, says so. Nothing names a directory of
-    this machine, because records are read elsewhere: messages lose such paths, and a log is named by its file.
+    Every selected mutant is there with its exact change of the candidate, whatever its verdict. plans holds the
+    text that was tested, and copy the restored candidate. A kill quotes one failing assertion; one that only
+    Xcode's summary names, such as a crash, says so. Messages lose the paths of this machine, because records
+    are read elsewhere.
     """
-    lines = [f"{EVIDENCE_HEADING}{report['head']}", f"target digest: {report['target_sha256']}",
+    lines = [f"Mutation evidence of candidate {report['head']}", f"target digest: {report['target_sha256']}",
              f"tests: {', '.join(report['tests'])}", f"control: {report['control']['verdict']}"]
-    edits = {mutant["name"]: mutant["edits"] for mutant in mutants}
     for result in report["mutants"]:
         lines += ["", f"mutant: {result['name']}"]
-        for edit in edits[result["name"]]:
-            lines.append(f"in {edit['path']}")
-            lines += [line.rstrip() for line in replacement(edit)]
+        for target, text in plans[result["name"]].items():
+            lines.append(f"in {target.relative_to(copy.resolve())}")
+            lines += file_diff(target.read_bytes().decode("utf-8"), text)
         if result["verdict"] == "KILLED":
             detail = quoted_failure(read_log(out / result["log"]), result["details"])
         else:
@@ -714,19 +730,19 @@ def evidence_text(report, mutants, out):
     return "\n".join(lines) + "\n"
 
 
-def claim_evidence(path, repo):
-    """Removes the evidence of an earlier run at path, and refuses a path that holds anything else.
+def check_evidence_path(path, repo, out):
+    """Refuses a path where the evidence would replace a file, or that this runner or the repository uses.
 
-    An earlier run's evidence must never read as this one's, and a mistyped path must never cost another file.
+    Nothing there is ever deleted: an earlier run's evidence may hold notes by now, and it cannot read as this
+    run's, because this run does not start beside it.
     """
-    if lies_within(path.parent, repo):
-        raise RunnerError("--evidence must lie outside the repository")
     if not path.parent.is_dir():
         raise RunnerError(f"the directory of --evidence {path} does not exist")
-    if path.is_symlink() or (path.exists() and not (
-            path.is_file() and path.read_bytes().startswith(EVIDENCE_HEADING.encode()))):
-        raise RunnerError(f"--evidence {path} exists and was not written by this runner")
-    path.unlink(missing_ok=True)
+    for place, name in ((repo, "the repository"), (out, "--out")):
+        if lies_within(path.parent, place):
+            raise RunnerError(f"--evidence must lie outside {name}")
+    if os.path.lexists(path):
+        raise RunnerError(f"--evidence {path} already exists; name a new file")
 
 
 def job_commands(args, out, names):
@@ -777,9 +793,7 @@ def merge_jobs(report, out, codes, count):
         report["jobs"].append({key: part[key] for key in ("exit", "error", "control", "selected")})
         if not part["complete"] or code != part["exit"]:
             problems.append(f"job {job} did not finish: {part['error'] or f'it exited {code}'}")
-        changed = [key for key in ("head", "spec_sha256", "tests", "deadlines") if part[key] != report[key]]
-        if part["target_sha256"] != report.setdefault("target_sha256", part["target_sha256"]):
-            changed.append("target_sha256")
+        changed = [key for key in ("head", "spec_sha256", "target_sha256", "tests", "deadlines") if part[key] != report[key]]
         if changed:
             problems.append(f"job {job} tested another candidate: {', '.join(changed)} differs")
         report["control"] = report["control"] or part["control"]
@@ -872,7 +886,7 @@ def main(argv=None):
                     shutil.rmtree(out / earlier)
             evidence = args.evidence and args.evidence.parent.resolve() / args.evidence.name
             if evidence:
-                claim_evidence(evidence, repo)
+                check_evidence_path(evidence, repo, out)
             spec_bytes = pathlib.Path(args.spec).read_bytes()
             spec = load_spec(spec_bytes)
             mutants = spec["mutants"]
@@ -889,13 +903,12 @@ def main(argv=None):
                       "tests": tests, "selected": [m["name"] for m in mutants],
                       "deadlines": {"test_run": args.test_deadline, "short_tool": args.tool_deadline},
                       "control": None, "mutants": []}
-            in_jobs = args.jobs > 1 and len(mutants) > 1
-            if not in_jobs:
-                logs.mkdir(parents=True, exist_ok=True)
-                build_copy(repo, copy, spec.get("untracked", []))
-                # The target state is identified before generation adds files or any mutant is written.
-                report["target_sha256"] = tree_digest(copy)
-                plans = plan_edits(copy, mutants)
+            # With jobs, no test runs in this copy. It refuses a bad edit before any job builds, identifies the
+            # candidate that every job must have tested, and is what the evidence compares the mutants with.
+            build_copy(repo, copy, spec.get("untracked", []))
+            # The target state is identified before generation adds files or any mutant is written.
+            report["target_sha256"] = tree_digest(copy)
+            plans = plan_edits(copy, mutants)
         except (RunnerError, subprocess.CalledProcessError, ValueError, OSError) as error:
             print(f"error: {describe(error)}", file=sys.stderr)
             return 2
@@ -904,14 +917,15 @@ def main(argv=None):
             """Writes what the run left, and returns its exit code. Only a complete run leaves evidence."""
             if evidence and report["complete"]:
                 try:
-                    evidence.write_text(evidence_text(report, mutants, out), encoding="utf-8")
+                    with open(evidence, "x", encoding="utf-8", newline="") as file:
+                        file.write(evidence_text(report, plans, copy, out))
                 except OSError as error:
                     report.update(complete=False, exit=2, error=f"the evidence could not be written: {error}")
                     print(f"error: {report['error']}", file=sys.stderr)
             (out / "results.json").write_text(json.dumps(report, indent=2) + "\n")
             return report["exit"]
 
-        if in_jobs:
+        if args.jobs > 1 and len(mutants) > 1:
             job_interrupts = JobInterrupts()
             signal.signal(signal.SIGINT, job_interrupts)
             signal.signal(signal.SIGTERM, job_interrupts)
@@ -927,6 +941,7 @@ def main(argv=None):
                 print(f"error: {report['error']}", file=sys.stderr)
             return finish()
 
+        logs.mkdir()
         interrupts = Interrupts()
         signal.signal(signal.SIGINT, interrupts)
         signal.signal(signal.SIGTERM, interrupts)
