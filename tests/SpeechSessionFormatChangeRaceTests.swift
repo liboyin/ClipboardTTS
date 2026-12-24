@@ -241,7 +241,8 @@ final class SpeechSessionFormatChangeRaceTests: MockURLProtocolTestCase {
             reachedRevocation.signal()
             XCTAssertEqual(formatChanged.wait(timeout: .now() + 2.0), .success, "The format change must have completed.")
         }
-        DispatchQueue.global().async {
+        let delegateQueue = DispatchQueue(label: "com.clipboardtts.tests.malformed-stream")
+        delegateQueue.async {
             networkManager.urlSession(
                 networkManager.session,
                 dataTask: task,
@@ -256,6 +257,7 @@ final class SpeechSessionFormatChangeRaceTests: MockURLProtocolTestCase {
         formatChanged.signal()
         // The callback queues its failure only once it goes on, so draining the queues before that finds nothing.
         XCTAssertEqual(callbackReturned.wait(timeout: .now() + 2.0), .success, "The callback must have published its failure.")
+        delegateQueue.sync {} // Joins the callback even when that wait expires, so it cannot outlive the test.
 
         XCTAssertEqual(
             owned.networkManager.currentRequestGeneration(),
