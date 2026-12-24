@@ -390,6 +390,9 @@ final class AudioPlayerManager: ObservableObject, @unchecked Sendable {
 
     /// Moves playback to a buffered position, clamping requests outside the available PCM range.
     /// Seeking to the end stops playback but preserves the buffered data for replay.
+    ///
+    /// Playback goes on from there only while `canPlayNode` holds. Otherwise the output changed under the
+    /// stream, and the recovery on its way pauses it at the position chosen here.
     func seek(to progress: Double) {
         let wasPlaying = isPlaying
         let requestedProgress = progress.isFinite ? progress : 0.0
@@ -431,7 +434,7 @@ final class AudioPlayerManager: ObservableObject, @unchecked Sendable {
                   let buffer = makePCMBuffer(from: remainingData, format: format, frameCapacity: frameCapacity) else { return }
 
             schedule(buffer)
-            if wasPlaying {
+            if wasPlaying && canPlayNode {
                 playerNode.play()
             }
         }
@@ -635,14 +638,24 @@ extension AudioPlayerManager {
     /// what the user already heard. Nothing is re-scheduled and no prebuffer window is opened,
     /// because neither the audio nor the reason to wait for more of it has changed.
     ///
-    /// It does not resume while the engine is stopped or a configuration change is waiting for its
-    /// recovery, which releases the suspension itself. A stopped engine means the output changed, and
-    /// the notification that says so can still be on its way; playing the node then would raise.
+    /// It does not resume unless `canPlayNode` holds. The recovery of a configuration change releases the
+    /// suspension itself.
     private func resumeAfterUnderrun() {
-        guard engine.isRunning, !isConfigurationChangePending else { return }
+        guard canPlayNode else { return }
         playerNode.play()
         isPlaying = true
         startProgressTimer()
+    }
+
+    /// Whether playback that is under way may play the node again without a Play from the user.
+    ///
+    /// Not while a configuration change waits for its recovery, because speech would then start on an output
+    /// that the user did not choose. Not on a stopped engine either: a stopped engine under a playing stream
+    /// means that the output changed, and the notification that says so can still be on its way. On macOS
+    /// 27.3.1 `play()` then logs a warning and plays nothing. Its replacement in macOS 27, `playAudio()`, throws
+    /// the error -10863. What macOS 14 to 26 do is not verified.
+    private var canPlayNode: Bool {
+        engine.isRunning && !isConfigurationChangePending
     }
 }
 

@@ -55,8 +55,8 @@ final class QueuedStartConfigurationChangeTests: XCTestCase {
 
     func testUnderrunResumeOnAStoppedEngineLeavesPlaybackPaused() {
         // WHY: The engine stops before its notification is posted, so PCM can end an underrun while
-        // the engine is stopped and nothing has said why yet. Playing the node of a stopped engine
-        // raises, so the resume must leave the stream paused for Play instead.
+        // the engine is stopped and nothing has said why yet. The node of a stopped engine plays
+        // nothing, so the resume must leave the stream paused for Play instead of showing playback.
         let context = makeConfigurationChangePlayer()
         let player = context.player
         defer { player.stop() }
@@ -74,6 +74,72 @@ final class QueuedStartConfigurationChangeTests: XCTestCase {
         XCTAssertFalse(player.isNodePlaying)
         XCTAssertFalse(context.progressTimer.isRunning)
         XCTAssertTrue(player.hasAudio)
+    }
+
+    func testASeekWithNoOutputChangeGoesOnPlayingFromTheChosenPosition() {
+        // WHY: A seek stops the node to schedule the rest of the audio again. Without the play that follows,
+        // every move of the position slider would silence speech that the menu still shows as playing.
+        let context = makeConfigurationChangePlayer()
+        let player = context.player
+        defer { player.stop() }
+        startPlayingStream(in: context)
+
+        player.seek(to: 0.5)
+
+        XCTAssertTrue(player.isPlaying)
+        XCTAssertTrue(player.isNodePlaying)
+        XCTAssertTrue(context.progressTimer.isRunning)
+        XCTAssertEqual(player.playbackProgress, 0.5, accuracy: 0.000_001)
+    }
+
+    func testASeekAheadOfRecoveryDoesNotPlayOnTheChangedOutput() {
+        // WHY: The position slider can move between a change and its recovery. A seek plays the node again
+        // when the stream was playing, so with the engine already running for the new output, speech would
+        // start there before the recovery pauses it. The position the user chose must still count.
+        let context = makeConfigurationChangePlayer(holdingRecoveries: true)
+        let player = context.player
+        defer { player.stop() }
+        startPlayingStream(in: context)
+        postConfigurationChange(in: context, restartingEngineBeforeRecovery: true)
+
+        player.seek(to: 0.5)
+        XCTAssertFalse(player.isNodePlaying, "The seek must stand down for the recovery.")
+        context.heldRecoveries!.runNextRecovery()
+
+        assertPausedAtHalfASecondAndPlayContinues(context)
+    }
+
+    func testASeekOnAStoppedEngineIsPausedAtTheChosenPositionByTheRecovery() {
+        // WHY: The engine stops before its notification is posted, so a seek can come first. It must neither
+        // lose the chosen position nor leave the menu showing playback once the recovery has run.
+        let context = makeConfigurationChangePlayer()
+        let player = context.player
+        defer { player.stop() }
+        startPlayingStream(in: context)
+
+        context.engine.stop()
+        player.seek(to: 0.5)
+        XCTAssertFalse(player.isNodePlaying)
+        postConfigurationChange(in: context)
+
+        assertPausedAtHalfASecondAndPlayContinues(context)
+    }
+
+    private func assertPausedAtHalfASecondAndPlayContinues(_ context: ConfigurationChangePlayerContext,
+                                                           file: StaticString = #filePath,
+                                                           line: UInt = #line) {
+        let player = context.player
+        XCTAssertFalse(player.isPlaying, file: file, line: line)
+        XCTAssertFalse(player.isNodePlaying, file: file, line: line)
+        XCTAssertFalse(context.progressTimer.isRunning, file: file, line: line)
+        XCTAssertEqual(player.playbackProgress, 0.5, accuracy: 0.000_001, file: file, line: line)
+        XCTAssertEqual(context.scheduledBuffers.lastFrameLength, 12_000, "The rest of the audio must be scheduled.",
+                       file: file, line: line)
+
+        player.play()
+
+        XCTAssertTrue(player.isNodePlaying, file: file, line: line)
+        XCTAssertEqual(player.progress(forRenderedSampleTime: 0) ?? -1, 0.5, accuracy: 0.000_001, file: file, line: line)
     }
 
     func testStreamStartedBetweenTwoRecoveriesWaitsForTheSecondRecovery() {
