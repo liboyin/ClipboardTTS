@@ -236,6 +236,7 @@ final class SpeechSessionFormatChangeRaceTests: MockURLProtocolTestCase {
         let networkManager = owned.networkManager
         let reachedRevocation = DispatchSemaphore(value: 0)
         let formatChanged = DispatchSemaphore(value: 0)
+        let callbackReturned = DispatchSemaphore(value: 0)
         authority.runOnNextAcquisition {
             reachedRevocation.signal()
             XCTAssertEqual(formatChanged.wait(timeout: .now() + 2.0), .success, "The format change must have completed.")
@@ -246,12 +247,15 @@ final class SpeechSessionFormatChangeRaceTests: MockURLProtocolTestCase {
                 dataTask: task,
                 didReceive: Data("data: not-json\n\n".utf8)
             )
+            callbackReturned.signal()
         }
         XCTAssertEqual(reachedRevocation.wait(timeout: .now() + 2.0), .success, "The malformed stream must reach its revocation.")
         let revokedGeneration = owned.networkManager.currentRequestGeneration()
 
         XCTAssertEqual(owned.session.applyAudioFormat(sampleRate: 48_000), .updated)
         formatChanged.signal()
+        // The callback queues its failure only once it goes on, so draining the queues before that finds nothing.
+        XCTAssertEqual(callbackReturned.wait(timeout: .now() + 2.0), .success, "The callback must have published its failure.")
 
         XCTAssertEqual(
             owned.networkManager.currentRequestGeneration(),
