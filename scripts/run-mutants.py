@@ -11,7 +11,7 @@ tests" after an assertion has already failed.
 Spec (JSON):
     {
       "tests": ["ClipboardTTSAppTests/SomeSuite"],
-      "untracked": ["Tests/NewFile.swift"],
+      "untracked": ["tests/NewFile.swift"],
       "mutants": [
         {"name": "revert-guard",
          "edits": [{"path": "Sources/X.swift", "old": "exact text", "new": "replacement"}]}
@@ -21,7 +21,7 @@ Spec (JSON):
 The tests and untracked lists are optional; tests defaults to the whole bundle.
 
 Usage:
-    run-mutants.py SPEC.json --out DIR [--only NAME ...] [--test-deadline SECONDS]
+    scripts/run-mutants.py SPEC.json --out DIR [--only NAME ...] [--test-deadline SECONDS]
 
 DIR must lie outside the repository, must not contain it, and must be new, empty, or one this
 runner created. The copy, derived data, per-mutant logs, and a results.json are written there, and

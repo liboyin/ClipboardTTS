@@ -2,69 +2,75 @@
 
 Read this recipe before the first scratch run of a review.
 
-- [AGENTS.md](../../../../AGENTS.md#tests) owns the test safety rules and the mutation requirements.
-- [README Mutation Testing](../../../../README.md#mutation-testing) owns the `run-mutants.py` procedure, and [README](../../../../README.md) owns the generation of the Xcode project.
-- [DESIGN Test Harness](../../../../DESIGN.md#test-harness) owns the isolation of hosted tests.
+The scratch runner does the mechanical work. This recipe covers what every runner owes, and the choices that no runner can make. The project's [review profile](../../../review-profile.md) adds its own scratch-copy safety rules, which apply to every run.
 
-## Scratch copies
+## The scratch runner
 
-- You MAY reuse a copy that you own for focused checks of a fixed candidate. Restore the candidate between probes, and use fresh test processes.
-- Do not share a writable scratch copy between agents.
+The [guide](../../../README.md#language-guides) of the mutated code's language names the runner, such as [mutate.py](mutate.py) for Python. If the review profile names another one for that language, use that one. Every runner, and every run by hand, meets this contract:
 
-## Choose the mutants and the tests
+1. It tests a copy of the reviewer worktree's tracked files, outside the repository, and never writes to the repository.
+2. It runs the selected tests without a mutant first, under the same settings, and they pass.
+3. It starts each mutant from the unchanged candidate, in a new test process.
+4. It shows that the code under test came from the copy.
+5. It records the candidate, each exact replacement, the tests, and each failing test with its failure.
+6. It counts no kill for a failed build, a missing test, a timeout or a failure that names no test.
+7. It stops every process that it started.
 
-- Cover the mutant categories that AGENTS requires for each changed invariant.
-- Choose tests that observe the protected behavior.
-- The selected tests must own every side effect that the mutant can reach. This includes a path that a mutant exposes when it bypasses validation.
-- An invalid endpoint, a synthetic credential or a temporary configuration does not prevent a network attempt or an access to macOS state.
+### Run mutants by hand
+
+If the project has no runner for a language, make the copy with Git. Clone the reviewer worktree, so that the copy holds the tip and no ignored file:
+
+```sh
+copy="$(mktemp -d)/copy"
+git clone --quiet --no-hardlinks <reviewer worktree> "$copy"
+git -C "$copy" remote remove origin
+git -C "$copy" rev-parse HEAD   # must print the tip
+```
+
+1. Install the dependencies in the copy, as the guide describes. If the tests need a guard or a probe, add it and commit it in the copy, so that step 5 keeps it. Save that commit's diff.
+2. Run the selected tests without a mutant.
+3. Apply one mutant, and save `git -C "$copy" diff` as its exact replacement.
+4. Run the same tests, and save the command and its output.
+5. Restore the copy with `git -C "$copy" restore .`, and check that `git -C "$copy" status --porcelain` prints nothing. Repeat from step 3.
+6. Delete the copy after you save the evidence.
+
+## Choose the tests
+
+- Select the narrowest tests that observe the protected invariant, for each mutant.
+- If you probe premature acknowledgement or publication, make the mutant perform that side effect. A mutant that only prepares the operation proves nothing, unless the preparation is the protected invariant.
+- A kill that a runner reports is a mechanical result. Before it counts as evidence, read the failure. The guide says what the runner cannot tell apart.
+- If you show that a new test fails on the code before the change, the test MUST NOT use names that the change introduces. Give the test its own copies of those values.
 
 ## Contain the side effects
 
-- Preserve the test-owned startup, defaults, secret stores, pasteboard readers, network routing, audio scheduling and teardown.
-- [README Isolation](../../../../README.md#isolation) prohibits a run of a mutant that weakens test isolation, and it states the disposition.
-- Do not replace that disposition with ad hoc guards in the scratch copy.
+A mutant can reach code that the passing test never ran. For example, a mutant that bypasses validation can reach the creation of a resource.
 
-## Run the mutants
+- Before the run, inspect the failure paths and routing paths that the mutant changes.
+- The selected tests must own every side effect that the mutant can reach.
+- If a path is not owned, supply a service double or a guard. Add it to the scratch copy, never to the repository.
+- When adding a probe or guard, preserve the existing test bootstrap, fixtures and hooks. This includes each shared setup file, such as `conftest.py`.
+- If the probe intentionally changes a safeguard, record that change and contain its side effects separately.
+- If you add a guard, preserve the import lifecycle under test.
+- A mutant that weakens a guard removes that guard's protection. Its probes MUST reach nothing outside the selected tests' ownership. The review profile names the project's guards and how to keep a probe contained.
 
-- For code under XCTest, run `./run-mutants.py SPEC.json --out DIR`. README describes the selectors, the exact edits and the in-scope untracked files.
-- The runner builds its own copy. If unrelated dirty files must be excluded, invoke the runner from the prepared scratch copy.
-- Keep the output directory outside the repository and outside every disposable parent copy.
-- Tooling scripts use their own verifiers, not the XCTest runner.
+## Mutants that break a stop signal
 
-## Judge the results
+A mutant that breaks a stop signal or a shutdown signal can leave threads alive. The evidence lists them.
 
-- The unmutated selected tests must pass under the same isolation and the same runner settings.
-- Inspect `results.json` and the named behavioral failure in each mutant's log. Exit status 0 alone does not mean that every mutant was killed.
+- Record the leaked threads as the mutant's behavioral effect.
+- Give that mutant only the test that observes the invariant, so that the leaked work cannot reach another test.
+- After the run, verify that the process exited and that no owned process remains.
+- A run in which leaked work could reach another test is invalid evidence. Repeat it with the narrower selection.
 
 ## If a run is not evidence
 
-If ownership or provenance fails:
+A run that breaks the [contract](#the-scratch-runner) is not evidence. A runner can also mark a run as invalid.
 
-1. Record the run as invalid, and stop the probe.
-2. Wait until the owned work is quiet, and restore the candidate.
-3. Correct the containment before you retry. Do not repeat an unsafe command unchanged.
-4. Record briefly what was accessed and what you cleaned up. Do not record secrets.
-5. Obtain the isolation approval that [README Isolation](../../../../README.md#isolation) requires.
+- Correct the cause that the runner names, and run it again. Do not reclassify the run by hand.
 
-## Build and test provenance
+If a run escaped the tests' ownership:
 
-- Use the macOS toolchain and the generated `ClipboardTTSApp` scheme that README describes.
-- Regenerate the project in the scratch copy from its own `project.yml` and its own source and test inputs.
-- Keep derived data and result bundles in locations that you own.
-- Disable signing, and keep the complete strict-concurrency checks and the SwiftLint checks.
-- Verify that the build and test commands name the scratch project, and that the executed application and test bundles come from its derived data.
-- The identity of the source alone does not certify which bundle ran.
-- Keep DESIGN's requirements for the hosting of SwiftUI and AppKit views and for asynchronous quiescence when you select focused tests.
-- For runner evidence, retain the exact spec, the recorded `HEAD`, the digests of the copied state and the spec, and the control and mutant results. Keep them with the exact candidate changes and the toolchain information, without secrets.
-
-## A blocked environment
-
-- Hosted `xcodebuild test` can fail in a sandbox that denies `testmanagerd`. Exit status 65 alone does not establish that cause.
-- Report a blocked environment with evidence.
-- A direct run of the built XCTest bundle has different scheduling. Label such an investigation as specific to that runner.
-- Do not use a direct run to bypass the mutation-runner procedure or the gates.
-
-## Cleanup
-
-- Follow the [cleanup rules](../../../../AGENTS.md#safety) of AGENTS. Remove the derived data and the result bundles that you own too.
-- Do not delete required evidence with the runner's retained scratch output.
+1. Stop the probe and wait until the owned work is quiet.
+2. Correct the containment or the test selection before you retry.
+3. Record briefly what escaped, what it accessed and what you cleaned up. Do not record secrets.
+4. Rerun only the affected cases, as [Evidence Retention](../SKILL.md#evidence-retention) describes.

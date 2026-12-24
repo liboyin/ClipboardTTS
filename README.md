@@ -4,13 +4,13 @@
 
 Native macOS menu bar app (Swift/SwiftUI, macOS 14+) that reads clipboard text aloud through OpenAI's Realtime API, an OpenAI-compatible TTS endpoint, or Google Gemini's own streaming speech endpoint. No external Swift dependencies; uses only Apple frameworks (AVAudioEngine, URLSession, NSPasteboard).
 
-[DESIGN.md](DESIGN.md) describes the product requirements, architecture, design assumptions, and test-harness rules. [TESTING.md](TESTING.md) describes how tests are written, and [tasks/](tasks/) holds the open tasks and the completion records.
+[DESIGN.md](DESIGN.md) describes the product requirements, architecture, design assumptions, and test-harness rules. [tests/README.md](tests/README.md) describes how tests are written, and [tasks/](tasks/) holds the open tasks and the completion records.
 
 ## Requirements
 
 - A Mac with Apple silicon running macOS 14 or later, and Xcode. The app is distributed for Apple silicon only and does not run on Intel Macs.
-- A checkout of the [shared tools](#shared-tools) beside this repository. They run on the Python that macOS provides.
-- `xcodegen` and `swiftlint` are user-managed; the app does not install or modify them. Every app build runs `swiftlint --strict` over `Sources` and `Tests` and fails if SwiftLint is not on `PATH` or in Homebrew's `/opt/homebrew/bin` or `/usr/local/bin`.
+- The Python that macOS provides, which runs the scripts and the [shared tools](.agents/README.md). They need no package.
+- `xcodegen` and `swiftlint` are user-managed. The app does not install or modify them. Every app build runs `swiftlint --strict` over `Sources` and `tests` and fails if SwiftLint is not on `PATH` or in Homebrew's `/opt/homebrew/bin` or `/usr/local/bin`.
 
 ## First use
 
@@ -18,10 +18,10 @@ To build your own copy, install the tools in [Requirements](#requirements), then
 
 ```sh
 xcodegen generate
-./package.sh
+scripts/package.sh
 ```
 
-1. Move `build/Build/Products/Release/ClipboardTTS.app` to `/Applications`. If you received a packaged copy, move that app instead and follow the first-run instructions supplied by [package.sh](package.sh).
+1. Move `build/Build/Products/Release/ClipboardTTS.app` to `/Applications`. If you received a packaged copy, move that app instead and follow the first-run instructions supplied by [package.sh](scripts/package.sh).
 2. Launch ClipboardTTS from `/Applications` and open its menu-bar icon; it has no Dock icon.
 3. Click the gear button to open **Settings** and select a provider in the sidebar. For OpenAI or Gemini, enter your API key and choose a model and voice. For Custom, configure your server's full speech URL, model, voice, key if required, and PCM sample rate; [Local Kokoro Server](#local-kokoro-server) gives a local setup.
 4. Click **Test Voice** to check the configuration. Then copy text, open the menu-bar icon, and click **Speak Copied Text**. If the button says **Clear Buffer**, click it first to discard the previous speech, then click **Speak Copied Text**.
@@ -40,7 +40,7 @@ Build:
 xcodebuild -project ClipboardTTSApp.xcodeproj -scheme ClipboardTTSApp -configuration Debug build
 ```
 
-Both targets remain in Swift 5 language mode, but `project.yml` enables complete strict-concurrency checking for each of them, and the setting sits on each target rather than on a command, so anything that builds a target checks it: `./check-coverage.sh` builds the test bundle and, through the test target's declared dependency, the app target as well, while the explicit app build above remains a required gate in its own right. An incremental build reports only the file batches it recompiled, so clear the derived data before concluding that a target is warning-free.
+Both targets remain in Swift 5 language mode, and `project.yml` enables complete strict-concurrency checking for each of them. The setting sits on each target rather than on a command, so anything that builds a target checks it. An incremental build reports only the file batches that it recompiled. The [gates](#test) treat a source warning as an error, so they do not have that gap.
 
 The `ClipboardTTSApp` target builds `ClipboardTTS.app`; its target, scheme, Swift module, and bundle identifier keep the `ClipboardTTSApp` name, so saved preferences and Keychain items carry over.
 
@@ -50,14 +50,16 @@ The generated project has one `ClipboardTTSApp` scheme, whose test action runs t
 
 ## Test
 
-Run the tests and check the app target's line coverage:
+Run every gate:
 ```
-./check-coverage.sh
+scripts/run-gates.sh
 ```
 
-The gate requires at least 85% line coverage both for `Sources/Managers/` and for every gated source together. It exits 1 when measured coverage falls short and 2 when the report cannot support a verdict; [DESIGN](DESIGN.md#coverage-gate) describes the measured population, the excluded symbols, and why.
+The script is the one gate command, and [AGENTS](AGENTS.md#gates) names what it adds to the shared default. It regenerates the Xcode project, and it keeps its derived data in `build/`. The first gate that fails stops it.
 
-Passing a path ending in `.json` checks an already-extracted xccov report instead of a result bundle, which is the seam `./verify-coverage-gate.py` uses to drive this policy end to end over forty-two synthetic reports with no build, no bundle, and no network. Run that verification whenever the policy changes.
+To run the tests and the coverage check alone, run `scripts/check-coverage.sh` after `xcodegen generate`. It requires 90% line coverage of each gated source and of all of them together. It exits 1 when measured coverage falls short and 2 when the report cannot support a verdict. [DESIGN](DESIGN.md#coverage-gate) describes the measured population, the excluded symbols, and why.
+
+The script also checks an existing result bundle, or an extracted xccov report whose path ends in `.json`. `scripts/verify-coverage-gate.py` uses the second form to drive the policy over synthetic reports, with no build and no network.
 
 For focused XCTest runs, use the generated `ClipboardTTSApp` scheme with `-destination "platform=macOS,arch=$(uname -m)"`; its test action runs `ClipboardTTSAppTests`.
 
@@ -67,37 +69,14 @@ Each symbol the coverage gate excludes carries an end-to-end check to run by han
 
 - **Menu alert** (`AppKitMenuAlertPresenter`): With OpenAI selected, copy more than 4,096 characters and speak them from the menu, which is the only path that presents that alert, and confirm it reads as `MenuBarView` built it, naming the limit and how far past it the text is.
 - **About panel** (`StandardAboutPanelPresenter`): Open Settings and click **About Clipboard TTS** in the sidebar footer, and confirm the panel shows the application's name and version.
+- **Pasteboard** (`GeneralPasteboardReader`): Copy a short text, open the menu and click **Speak Copied Text**, and confirm that the app speaks that text.
 - **Keychain** (`KeychainSecretStore`): Save an API key in Settings, quit, relaunch and confirm the key is still there, then clear that field, quit, relaunch and confirm it is gone — clearing a key is what reaches `deleteSecret`, which is excluded alongside the read and the write.
 
 Those checks have not been run by the agent that introduced the exclusions; they are recorded as outstanding in [TODO](tasks/TODO.md#shared-constraints).
 
-## Documentation Check
+## Shared Workflow
 
-[AGENTS.md](AGENTS.md#validation-and-review) requires this check for every change that touches a Markdown file.
-
-- Run `../agent-workflow-common/tools/check_docs.py` from the repository root. It takes less than a second.
-- It checks that each relative link and each heading anchor resolves.
-- It checks the task files against the index in `tasks/TODO.md`.
-- It checks the rules of [STYLE.md](STYLE.md) that need no judgment, such as the sentence limits.
-- In the files that `agent-workflow.json` lists under `changed_lines_only`, it checks the style of changed lines only.
-- It prints each problem as `path:line: rule: message`.
-- A pass means that the local references resolve. It does not mean that the documents agree with each other.
-- Before you rename or move a file or a heading, run the tool with `--references TARGET`. It lists each line that links to the target.
-
-## Shared Tools
-
-Three tools run from a checkout of the shared tools repository, `agent-workflow-common`, beside this repository. This repository holds no copy of them.
-
-| Tool | Purpose |
-|---|---|
-| `../agent-workflow-common/tools/check_docs.py` | The [documentation check](#documentation-check) |
-| `../agent-workflow-common/tools/snapshot.py` | The integrity snapshot of a review |
-| `../agent-workflow-common/tools/dispatch.py` | The dispatch of the reviewer |
-
-- `agent-workflow.json` holds this project's settings for the tools.
-- The tools use only the standard library, and they run on Python 3.9 or later. Each tool's `--help` text describes its arguments.
-- The shared repository tests the tools. Change a tool there, not here.
-- This project always uses the version that the checkout holds. No version is pinned.
+The repository holds a copy of a release of `agent-workflow-common`: [WORKFLOW.md](WORKFLOW.md), the skills and the tools in `.agents/tools/`. `agent-workflow.json` records the release and this project's settings. [.agents/README.md](.agents/README.md) describes each tool and how to install a later release.
 
 ## Mutation Testing
 
@@ -111,12 +90,12 @@ The runner adds no isolation of its own.
 
 ### Run mutations
 
-Mutation evidence for code under XCTest runs through `./run-mutants.py SPEC.json --out DIR`. The spec supplies exact text replacements in order; optional `tests` selects suites or cases, and optional `untracked` names in-scope untracked files. For example:
+Mutation evidence for code under XCTest runs through `scripts/run-mutants.py SPEC.json --out DIR`. The spec supplies exact text replacements in order. The optional `tests` selects suites or cases, and the optional `untracked` names in-scope untracked files. For example:
 
 ```json
 {
   "tests": ["ClipboardTTSAppTests/SomeSuite"],
-  "untracked": ["Tests/NewFile.swift"],
+  "untracked": ["tests/NewFile.swift"],
   "mutants": [
     {"name": "revert-guard", "edits": [
       {"path": "Sources/X.swift", "old": "exact text", "new": "replacement"}
@@ -125,33 +104,33 @@ Mutation evidence for code under XCTest runs through `./run-mutants.py SPEC.json
 }
 ```
 
-Replace the example paths and text with the candidate's actual inputs. Omit `tests` to run the whole test bundle and `untracked` when no untracked files belong to the candidate. `--only NAME ...` restricts execution to named mutants, and `--test-deadline SECONDS` replaces the default 30-minute deadline on each test run. [run-mutants.py](run-mutants.py)'s module docstring states the runner's contract, and its function docstrings and comments give the reasons for each rule below.
+Replace the example paths and text with the candidate's actual inputs. Omit `tests` to run the whole test bundle and `untracked` when no untracked files belong to the candidate. `--only NAME ...` restricts execution to named mutants, and `--test-deadline SECONDS` replaces the default 30-minute deadline on each test run. [run-mutants.py](scripts/run-mutants.py)'s module docstring states the runner's contract, and its function docstrings and comments give the reasons for each rule below.
 
 ### Inputs
 
 Names become log filenames: letters, digits, `.`, `_`, and `-`, starting with a letter or digit, unique regardless of case, and not `control`, which names the unmutated run's log. Paths must be relative, stay inside the scratch copy, and identify files in the target state. Named untracked files must be regular, unignored files, not symlinks. Every edit's nonempty old text must match exactly once where that edit applies. Malformed specs, unknown keys, and text containing NUL or invalid Unicode are refused before building, as are a spec that cannot be read and a `DIR` that cannot be created.
 
-`DIR` must be outside the repository, must not contain it, and must be new, empty, or marked as owned by the runner. A second run on the same `DIR` is refused before anything in it is deleted, and so are symlinked output children; the previous `results.json` and logs are removed before the spec is read ([claim_output](run-mutants.py)).
+`DIR` must be outside the repository, must not contain it, and must be new, empty, or marked as owned by the runner. A second run on the same `DIR` is refused before anything in it is deleted, and so are symlinked output children; the previous `results.json` and logs are removed before the spec is read ([claim_output](scripts/run-mutants.py)).
 
 ### What a run tests
 
-The scratch copy uses indexed paths as the working tree holds them, whatever `HEAD`, an export attribute, or an assume-unchanged flag says, plus the named untracked files. Paths beneath a working-tree symlink are omitted rather than followed; an indexed path the working tree holds as a directory, such as a submodule, is refused ([build_copy](run-mutants.py)).
+The scratch copy uses indexed paths as the working tree holds them, whatever `HEAD`, an export attribute, or an assume-unchanged flag says, plus the named untracked files. Paths beneath a working-tree symlink are omitted rather than followed; an indexed path the working tree holds as a directory, such as a submodule, is refused ([build_copy](scripts/run-mutants.py)).
 
-The unmutated control must pass, and every selector must run at least one test that is not skipped. Generation must preserve all edit targets before tests launch; this also catches tracked generated files such as `Sources/Info.plist`, whose generator input should be mutated instead ([run_tests](run-mutants.py)).
+The unmutated control must pass, and every selector must run at least one test that is not skipped. Generation must preserve all edit targets before tests launch; this also catches tracked generated files such as `Sources/Info.plist`, whose generator input should be mutated instead ([run_tests](scripts/run-mutants.py)).
 
 After each mutant the runner restores original bytes, regenerates the project, and verifies the restored edit targets. If regeneration fails, the run stops with exit 2 and no verdict for that mutant. If writing a mutant's edits fails (a read-only file or a full disk, for example), the runner restores whatever it wrote before stopping with the same exit code and no verdict for that mutant.
 
 ### Interrupts and deadlines
 
-Once the control begins, SIGINT and SIGTERM, including a terminal's Ctrl-C, stop the running test tool and let restoration finish before the runner exits; before then, either ends the runner before any mutant is applied. Any other signal, such as SIGHUP, ends the runner at once and can leave the copy mutated until the next run rebuilds it ([run_shielded](run-mutants.py) and [Interrupts](run-mutants.py) explain the process-group handling).
+Once the control begins, SIGINT and SIGTERM, including a terminal's Ctrl-C, stop the running test tool and let restoration finish before the runner exits; before then, either ends the runner before any mutant is applied. Any other signal, such as SIGHUP, ends the runner at once and can leave the copy mutated until the next run rebuilds it ([run_shielded](scripts/run-mutants.py) and [Interrupts](scripts/run-mutants.py) explain the process-group handling).
 
-A test run, build included, still going at its deadline is presumed hung and stopped ([run_tests](run-mutants.py); [TEST_DEADLINE](run-mutants.py) records how the 30-minute default was sized). That run is `NO-VERDICT` whatever its log holds, with a detail naming the deadline, so its mutant is unjudged, a stopped control refuses the run, and otherwise the next mutant runs. Its log shows the test that was running; to tell a slow run from a hang, rerun that mutant with `--only` and a longer deadline. XcodeGen and `uname` get 60 s each: one still going then is killed with every process in its session, and the run stops with exit 2, as it does when one fails. If the error adds that not every process in its session could be confirmed stopped, check for leftovers.
+A test run, build included, still going at its deadline is presumed hung and stopped ([run_tests](scripts/run-mutants.py); [TEST_DEADLINE](scripts/run-mutants.py) records how the 30-minute default was sized). That run is `NO-VERDICT` whatever its log holds, with a detail naming the deadline, so its mutant is unjudged, a stopped control refuses the run, and otherwise the next mutant runs. Its log shows the test that was running; to tell a slow run from a hang, rerun that mutant with `--only` and a longer deadline. XcodeGen and `uname` get 60 s each: one still going then is killed with every process in its session, and the run stops with exit 2, as it does when one fails. If the error adds that not every process in its session could be confirmed stopped, check for leftovers.
 
 `xcodebuild`'s own test timeouts stay off, because they bound a test but not a build, a launch, or `xcodebuild` itself; a scheme or test plan that enables them makes a test past its allowance read as `KILLED` by that test, which Xcode's `Failing tests:` summary names.
 
 ### Verdicts, exit codes, and results
 
-Verdicts come from the log's last standalone terminal marker ([classify](run-mutants.py)):
+Verdicts come from the log's last standalone terminal marker ([classify](scripts/run-mutants.py)):
 
 - `KILLED` names every test a failed run reports failing, in an `error: -[…]` line or in the `Failing tests:` summary Xcode prints directly above the final marker, which alone names a test that crashed, exited, or exceeded an enabled execution allowance (D23).
 - `SURVIVED` requires success with at least one test executed and not skipped.
@@ -160,9 +139,9 @@ Verdicts come from the log's last standalone terminal marker ([classify](run-mut
 - `FAILED-UNNAMED` means a finished failure that names no test, such as a crash in a suite's class-level `setUp` or `tearDown`, and leaves its mutant unjudged.
 - `NO-VERDICT` means no terminal marker, or a run its deadline stopped.
 
-Test logs are read as UTF-8 with undecodable bytes replaced by U+FFFD ([read_log](run-mutants.py)). Tool output the runner reads as text, such as Git's paths and the host architecture, is captured as bytes and decoded as UTF-8 whatever the locale, so a repository path outside ASCII is found under any locale, and a failed tool's stderr gets the same replacement ([describe](run-mutants.py); [NB64](tasks/closed/NB64.md)).
+Test logs are read as UTF-8 with undecodable bytes replaced by U+FFFD ([read_log](scripts/run-mutants.py)). Tool output the runner reads as text, such as Git's paths and the host architecture, is captured as bytes and decoded as UTF-8 whatever the locale, so a repository path outside ASCII is found under any locale, and a failed tool's stderr gets the same replacement ([describe](scripts/run-mutants.py); [NB64](tasks/closed/NB64.md)).
 
-The [runner entry point](run-mutants.py) (`__main__`) configures stdout to escape characters the locale's encoding cannot carry, so printing a verdict line does not fail for that reason. `results.json` keeps the exact test name.
+The [runner entry point](scripts/run-mutants.py) (`__main__`) configures stdout to escape characters the locale's encoding cannot carry, so printing a verdict line does not fail for that reason. `results.json` keeps the exact test name.
 
 | Exit | Meaning |
 |---|---|
@@ -172,11 +151,19 @@ The [runner entry point](run-mutants.py) (`__main__`) configures stdout to escap
 
 An unexpected exception is surfaced with Python's traceback. In that case, `results.json` exists only if the control had begun and records an incomplete run with the error.
 
-Once the control begins, `results.json` is written however the runner ends, except by a signal it does not handle, such as SIGHUP, which can leave none. It records what the [run-mutants.py module docstring](run-mutants.py) lists, plus any error, the selectors, and the selected mutants; its digests are SHA-256, of the spec's bytes and of the copied target state before generation, so the file alone identifies its evidence. Inspect it and the per-mutant logs in `DIR`; the scratch copy remains for inspection.
+Once the control begins, `results.json` is written however the runner ends, except by a signal it does not handle, such as SIGHUP, which can leave none. It records what the [run-mutants.py module docstring](scripts/run-mutants.py) lists, plus any error, the selectors, and the selected mutants; its digests are SHA-256, of the spec's bytes and of the copied target state before generation, so the file alone identifies its evidence. Inspect it and the per-mutant logs in `DIR`; the scratch copy remains for inspection.
 
 ### Verifying the runner
 
-`./verify-mutation-runner.py` verifies the runner without Xcode; run it whenever the runner changes. The [verify-mutation-runner.py module docstring](verify-mutation-runner.py) describes the cases. `--list` prints each case's stable name; with no argument it runs every case, and naming cases, as in `./verify-mutation-runner.py classify/a_passing_run_survives verdicts_and_restore`, runs only those. An unknown name refuses the run with exit 2, as does running cases under Python's optimization (`-O` or `PYTHONOPTIMIZE`); a run with a failing case exits 1. Cleanup stops every stand-in process a case started and fails the case for one not confirmed gone within 5 seconds, or names it on stderr if the run was interrupted ([owned_processes](verify-mutation-runner.py)). If cleanup cannot finish, it retains the case's pid ledger, reports its location and the original error, and marks its processes as unconfirmed: inspect that ledger and stop any remaining owned processes before removing it. A Ctrl-C during cleanup waits for it to finish. Tooling scripts are mutated against their own verifiers rather than this XCTest runner.
+`scripts/verify-mutation-runner.py` verifies the runner without Xcode. Run it whenever the runner changes. The [verify-mutation-runner.py module docstring](scripts/verify-mutation-runner.py) describes the cases.
+
+- `--list` prints each case's stable name. With no argument it runs every case.
+- Naming cases runs only those, as in `scripts/verify-mutation-runner.py classify/a_passing_run_survives verdicts_and_restore`. A full run takes about 100 s and mostly waits, so shares of the list can run at the same time.
+- An unknown name refuses the run with exit 2, as does running cases under Python's optimization (`-O` or `PYTHONOPTIMIZE`). A run with a failing case exits 1.
+- Cleanup stops every stand-in process that a case started, and it fails the case for one not confirmed gone within 5 seconds. If the run was interrupted, it names that process on stderr instead ([owned_processes](scripts/verify-mutation-runner.py)).
+- If cleanup cannot finish, it retains the case's pid ledger, reports its location and the original error, and marks its processes as unconfirmed. Inspect that ledger and stop any remaining owned processes before you remove it.
+- A Ctrl-C during cleanup waits for it to finish.
+- Tooling scripts are mutated against their own verifiers rather than this XCTest runner.
 
 ## Local Kokoro Server
 
@@ -232,4 +219,6 @@ Running natively removes most of Docker's latency. The GPU halves generation tim
 
 ## Packaging
 
-To distribute locally without an Apple Developer Program account (ad-hoc signed, not notarized), run `./package.sh`. The right-click service stays out of the Services menu until it is enabled once in System Settings → Keyboard → Keyboard Shortcuts… → Services → Text → "Speak Selected Text with Clipboard TTS"; an app already open when it is enabled may need relaunching before its context menu lists it. `package.sh` names no destination, so `xcodebuild` builds for the first one it matches, which on an Apple silicon Mac is `arm64` alone; package on Apple silicon, because the app is distributed for it only.
+To distribute locally without an Apple Developer Program account (ad-hoc signed, not notarized), run `scripts/package.sh`. It names no destination, so `xcodebuild` builds for the first one it matches, which on an Apple silicon Mac is `arm64` alone. Package on Apple silicon, because the app is distributed for it only.
+
+The right-click service stays out of the Services menu until it is enabled once in System Settings → Keyboard → Keyboard Shortcuts… → Services → Text → "Speak Selected Text with Clipboard TTS". An app already open when it is enabled may need relaunching before its context menu lists it.

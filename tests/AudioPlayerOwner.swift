@@ -7,7 +7,7 @@ import XCTest
 ///
 /// Every player a test builds comes from `makeOwnedAudioPlayer`, or from `makeAudioPlayerOwner` when
 /// the test needs the owner itself; the `test_owned_audio_player` lint rule refuses any other
-/// construction in `Tests/`. The owner's teardown is registered as the player is built, so it runs
+/// construction in `tests/`. The owner's teardown is registered as the player is built, so it runs
 /// however the test ends: after an expired wait, a failed assertion, or an early throw.
 ///
 /// Each seam a suite injects stays that suite's; the owner wraps it rather than replacing it.

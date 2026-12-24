@@ -53,7 +53,7 @@ final class InMemoryDefaults: UserDefaults {
     /// domain set through one instance was readable through another, forced values come from
     /// machine configuration, and any member taking a domain *name* will answer for whichever
     /// domain it is handed, the app's own included. Anything not overridden below still resolves
-    /// that way, which is why `Sources/` and `Tests/` are linted for the routes into it.
+    /// that way, which is why `Sources/` and `tests/` are linted for the routes into it.
     ///
     /// Nothing is ever written through the suite either, because the accessors below keep every
     /// value in memory, so it materializes no file. No test asserts that by listing the developer's
@@ -120,7 +120,7 @@ final class InMemoryDefaults: UserDefaults {
     /// or delete the developer's real settings through a receiver a test believes it owns — the
     /// exact loss this storage exists to prevent, reached by a different door. Suite mutation is
     /// refused for the same reason: it would put another domain back into this receiver's search
-    /// list. Tests have no use for any of them; the lint rule over `Tests/` says so out loud.
+    /// list. Tests have no use for any of them; the lint rule over `tests/` says so out loud.
     override func persistentDomain(forName domainName: String) -> [String: Any]? { nil }
     override func setPersistentDomain(_ domain: [String: Any], forName domainName: String) {}
     override func removePersistentDomain(forName domainName: String) {}

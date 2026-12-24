@@ -4,7 +4,7 @@
 
 included:
   - Sources
-  - Tests
+  - tests
 
 disabled_rules:
   # Conflicts with idiomatic SwiftUI: Button(action:){ label } passes two closures,
@@ -57,7 +57,7 @@ nesting:
 # `@SwiftUI.AppStorage(...)` and a directly constructed `AppStorage(...)` do the same without the
 # attribute; and `super . init(suiteName : someOptional)` reaches the default search list without
 # either `nil` or the usual spacing, on either side of the colon. So the bare type name `AppStorage` is refused anywhere in
-# `Tests/`, as is every superclass suite construction however it is spaced, and the one reviewed
+# `tests/`, as is every superclass suite construction however it is spaced, and the one reviewed
 # construction — `InMemoryDefaults`' own unique, non-optional suite — carries a disable.
 #
 # Both are regexes over known routes, so they stop a habit being reintroduced, not a determined
@@ -72,7 +72,7 @@ nesting:
 custom_rules:
   process_default_settings_store:
     name: "Process Default Settings Store"
-    included: ".*/(Sources|Tests)/.*\\.swift"
+    included: ".*/(Sources|tests)/.*\\.swift"
     regex: "\\.\\s*`?standard\\b|UserDefaults\\s*\\.\\s*`?init|(?<![A-Za-z0-9_])UserDefaults\\s*\\(|:\\s*UserDefaults\\s*=\\s*\\.init|(?<![\\w.])defaults:\\s*\\(?\\s*\\.init\\b|NSUserDefaultsController|CFPreferences|\\.register\\(defaults:|\\.(set|remove)?[PpVv](ersistent|olatile)Domain\\(|\\.(volatile|persistent)DomainNames|\\.objectIsForced\\(|\\.(add|remove)Suite\\(|suiteName\\s*:\\s*nil"
     excluded_match_kinds:
       - comment
@@ -83,7 +83,7 @@ custom_rules:
 
   test_owned_settings_storage:
     name: "Test Owned Settings Storage"
-    included: ".*/Tests/.*\\.swift"
+    included: ".*/tests/.*\\.swift"
     regex: "\\bAppStorage\\b|super\\s*\\.\\s*init\\s*\\(\\s*\\)|super\\s*\\.\\s*init\\s*\\(\\s*suiteName\\s*:"
     excluded_match_kinds:
       - comment
@@ -96,13 +96,13 @@ custom_rules:
   # `secretStore` any more, so the compiler refuses an omitted store; this rule keeps a default, or
   # any other construction, from coming back, which no test could see because a test that omits
   # the argument passes whichever store it gets. It refuses the type name `KeychainSecretStore`
-  # anywhere in `Sources/` and `Tests/` except directly after `class` in its own declaration, so
+  # anywhere in `Sources/` and `tests/` except directly after `class` in its own declaration, so
   # `AppStartupDependencies.make` carries the one disable, and a type alias is refused along with
   # `KeychainSecretStore()`, `.init`, and a contextual `.init` assigned to it. Like the rules above
   # it guards a habit, not a proof: a runtime class lookup by string still gets through.
   keychain_secret_store:
     name: "Keychain Secret Store"
-    included: ".*/(Sources|Tests)/.*\\.swift"
+    included: ".*/(Sources|tests)/.*\\.swift"
     regex: "(?<!\\bclass\\s{1,20})\\bKeychainSecretStore\\b"
     excluded_match_kinds:
       - comment
@@ -112,7 +112,7 @@ custom_rules:
     severity: error
 
   # A test must not hold a manager without routing: production startup is the only construction that
-  # passes none. So in `Tests/` a manager is built only by `TestNetworkFactory` (its file is excluded),
+  # passes none. So in `tests/` a manager is built only by `TestNetworkFactory` (its file is excluded),
   # whether spelled `TTSNetworkManager(`, `.init`, or the contextual `.init(routing:`; and every
   # `AppStartupDependencies.make` names `productionSessionRouting:`, never as `nil`. Swift puts that
   # label before any closure argument, so the lookahead stops at the call's first `)`: an earlier
@@ -120,8 +120,8 @@ custom_rules:
   # alias, a spliced comment, or a nil routing reached through a variable still gets through.
   test_routed_network_manager:
     name: "Test Routed Network Manager"
-    included: ".*/Tests/.*\\.swift"
-    excluded: ".*/Tests/TestNetworkSupport\\.swift"
+    included: ".*/tests/.*\\.swift"
+    excluded: ".*/tests/TestNetworkSupport\\.swift"
     regex: "\\bTTSNetworkManager\\s*(\\(|\\.\\s*init\\b)|\\.\\s*init\\s*\\(\\s*routing\\s*:|\\bAppStartupDependencies\\s*\\.\\s*make\\b(?!\\s*\\([^)]*\\bproductionSessionRouting\\s*:)|\\bproductionSessionRouting\\s*:\\s*nil\\b"
     excluded_match_kinds:
       - comment
@@ -130,7 +130,7 @@ custom_rules:
     message: "A test must not hold a manager whose session has no routing; build managers with TestNetworkFactory.makeManager, and pass AppStartupDependencies.make a non-nil productionSessionRouting: (a marked refusing routing)."
     severity: error
 
-  # Every test player must have a test-owned lifecycle, so in `Tests/` an `AudioPlayerManager` is
+  # Every test player must have a test-owned lifecycle, so in `tests/` an `AudioPlayerManager` is
   # built only by `makeOwnedAudioPlayer`/`makeAudioPlayerOwner` (their file is excluded), which
   # register the owner's teardown as the player is built. The rule refuses `AudioPlayerManager(`,
   # `AudioPlayerManager.init`, a contextual `.init` assigned to an `AudioPlayerManager`, and a
@@ -139,8 +139,8 @@ custom_rules:
   # only the compiler can see still gets through.
   test_owned_audio_player:
     name: "Test Owned Audio Player"
-    included: ".*/Tests/.*\\.swift"
-    excluded: ".*/Tests/AudioPlayerOwner\\.swift"
+    included: ".*/tests/.*\\.swift"
+    excluded: ".*/tests/AudioPlayerOwner\\.swift"
     regex: "\\bAudioPlayerManager\\s*(\\(|\\.\\s*init\\b)|:\\s*AudioPlayerManager\\s*[?!]?\\s*=\\s*\\.\\s*init\\b|\\.\\s*init\\s*\\(\\s*(sampleRate|scheduledBufferObserver|engineStarter|automaticPlaybackScheduler|renderedSampleTimeReader|progressTimerScheduler|audioDataProcessingObserver|audioStateObserver|notificationCenter|configurationChangeRecoveryScheduler)\\s*:"
     excluded_match_kinds:
       - comment
@@ -153,7 +153,7 @@ custom_rules:
   # clipboard presence and had no release purpose, and no test can observe their return, because
   # stdout is the test runner's as well. So in `Sources/` a free call of `print`, `debugPrint` or
   # `NSLog`, bare or `Swift.`-qualified, is refused, while a member call such as `x.print(` or
-  # `x . print(`, a `func print(` declaration and a longer identifier are not. `Tests/` may still
+  # `x . print(`, a `func print(` declaration and a longer identifier are not. `tests/` may still
   # print. Like the rules above it guards a habit, not a proof: a function reference, an alias, or
   # another logging API still gets through.
   production_console_output:
@@ -173,7 +173,7 @@ custom_rules:
   # `NSSlider` the tests do see, and this rule (D37) keeps it that way in `Sources/` by refusing the
   # SwiftUI type names however they are spelled: `Picker(`, `SwiftUI.Picker`, `Picker<…>`, and
   # `Picker.init` alike. A name ending in either word (`SuggestionPicker`, `MenuSlider`, `NSSlider`)
-  # and `.pickerStyle` are not refused. `Tests/` may still host SwiftUI controls on purpose. Like the
+  # and `.pickerStyle` are not refused. `tests/` may still host SwiftUI controls on purpose. Like the
   # rules above it guards a habit, not a proof: a type alias still gets through, and other
   # self-drawn controls, such as a SwiftUI `Menu` used as a chooser, are not covered.
   swiftui_self_drawn_control:

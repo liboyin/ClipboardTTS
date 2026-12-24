@@ -7,6 +7,12 @@ targets:
     productName: ClipboardTTS
     platform: macOS
     deploymentTarget: "14.0"
+    # The shared workflow requires tests to run in random order, so order-dependent state shows as a
+    # failure. `scripts/run-mutants.py` uses this scheme too.
+    scheme:
+      testTargets:
+        - name: ClipboardTTSAppTests
+          randomExecutionOrder: true
     # Swift 5 language mode with complete concurrency checking, so new isolation warnings stay
     # visible in every app build. The product is ClipboardTTS.app while the target, scheme, Swift
     # module, and bundle identifier keep the ClipboardTTSApp name, so `@testable import`, saved
@@ -57,10 +63,13 @@ targets:
     # Matches ClipboardTTSApp, so every gate runs on the app's own minimum. Xcode 27.2's XCTest
     # libraries also require macOS 14.
     deploymentTarget: "14.0"
-    sources: [Tests]
+    # A Markdown file among the sources would be copied into the test bundle as a resource.
+    sources:
+      - path: tests
+        excludes: ["**/*.md"]
     dependencies:
       - target: ClipboardTTSApp
-    # The same complete concurrency checking the app target is held to, so `./check-coverage.sh`
+    # The same complete concurrency checking the app target is held to, so `scripts/check-coverage.sh`
     # compiles the test bundle under it on every run rather than leaving the check to a command
     # someone has to remember.
     settings:

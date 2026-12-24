@@ -14,10 +14,10 @@ import sys
 import tempfile
 from pathlib import Path
 
-REPO = Path(__file__).resolve().parent
-GATE = REPO / "check-coverage.sh"
+REPO = Path(__file__).resolve().parents[1]
+GATE = REPO / "scripts" / "check-coverage.sh"
 
-# Ordinary readings, chosen to clear the 85% threshold on both verdicts.
+# Ordinary readings, chosen to clear the 90% threshold on both verdicts.
 BASE_COVERED = 95
 BASE_EXECUTABLE = 100
 
@@ -37,6 +37,9 @@ EXCLUDED_FUNCTIONS = {
         ("KeychainSecretStore.deleteSecret(for:)", 6),
         ("implicit closure #1 in KeychainSecretStore.deleteSecret(for:)", 1),
         ("KeychainSecretStore.itemQuery(for:)", 7),
+    ),
+    "Managers/TextExtractionManager.swift": (
+        ("GeneralPasteboardReader.string(forType:)", 3),
     ),
 }
 
@@ -108,34 +111,25 @@ class Draft:
         }
 
 
-def is_manager(name):
-    return name.startswith("Managers/")
-
-
 def mutate_below_threshold(draft):
     draft.set_counts(lambda name: True, 50, BASE_EXECUTABLE)
 
 
-def mutate_managers_below_floor(draft):
-    # Managers alone under the floor, with everything else high enough that the whole population
-    # still clears it: the two verdicts must disagree.
-    draft.set_counts(is_manager, 84, BASE_EXECUTABLE)
-    draft.set_counts(lambda name: not is_manager(name), BASE_EXECUTABLE, BASE_EXECUTABLE)
-
-
-def mutate_elsewhere_below_whole(draft):
-    draft.set_counts(is_manager, BASE_EXECUTABLE, BASE_EXECUTABLE)
-    draft.set_counts(lambda name: not is_manager(name), 0, BASE_EXECUTABLE)
+def mutate_one_source_below_threshold(draft):
+    # One source just under the threshold, with every other one high enough that the whole
+    # population still clears it: the two verdicts must disagree.
+    draft.set_counts(lambda name: True, BASE_EXECUTABLE, BASE_EXECUTABLE)
+    draft.set_counts(lambda name: name == "Views/MenuBarView.swift", 89, BASE_EXECUTABLE)
 
 
 def mutate_just_below_the_threshold(draft):
-    # 84.9999999999999999%, which binary floating point rounds onto the threshold exactly.
-    draft.set_counts(lambda name: True, 849999999999999999, 10**18)
+    # 89.9999999999999999%, which binary floating point rounds onto the threshold exactly.
+    draft.set_counts(lambda name: True, 899999999999999999, 10**18)
 
 
 def mutate_counts_beyond_floating_point(draft):
     # Exactly the threshold, in counts too large to turn into a float at all.
-    draft.set_counts(lambda name: True, 85 * 10**307, 100 * 10**307)
+    draft.set_counts(lambda name: True, 90 * 10**307, 100 * 10**307)
 
 
 def mutate_gated_source_absent(draft):
@@ -211,7 +205,8 @@ def mutate_one_function_two_exclusions(draft):
 
 
 def mutate_partially_covered_exclusion(draft):
-    # The same source total, with 16 of its covered lines belonging to an excluded symbol.
+    # A source total that clears the threshold only while the 16 covered lines of an excluded symbol
+    # are counted.
     for fn in draft.records["SecretStore.swift"]["functions"]:
         if fn["name"] == "KeychainSecretStore.secret(for:)":
             fn["coveredLines"] = fn["executableLines"]
@@ -221,13 +216,13 @@ def mutate_partially_covered_exclusion(draft):
 
 def mutate_fully_and_zero_covered(draft):
     draft.set_counts(lambda name: True, BASE_EXECUTABLE, BASE_EXECUTABLE)
-    draft.records["Views/MenuBarView.swift"] = record("Views/MenuBarView.swift", 0, 100, draft.prefix)
+    draft.records["Views/MenuBarView.swift"] = record("Views/MenuBarView.swift", 0, 1, draft.prefix)
 
 
 def mutate_exclusion_carries_the_verdict(draft):
     # Just above the threshold once the excluded lines leave both sides, and just below it if they
     # are counted: only the subtraction decides this report.
-    draft.set_counts(lambda name: True, 86, BASE_EXECUTABLE)
+    draft.set_counts(lambda name: True, 91, BASE_EXECUTABLE)
 
 
 def mutate_irrelevant_function_records(draft):
@@ -300,8 +295,7 @@ def mutate_covered_exceeds_executable(draft):
 MUTATIONS = {
     "valid": lambda draft: None,
     "below-threshold": mutate_below_threshold,
-    "managers-below-floor": mutate_managers_below_floor,
-    "elsewhere-below-whole": mutate_elsewhere_below_whole,
+    "one-source-below-threshold": mutate_one_source_below_threshold,
     "just-below-the-threshold": mutate_just_below_the_threshold,
     "counts-beyond-floating-point": mutate_counts_beyond_floating_point,
     "gated-source-absent": mutate_gated_source_absent,
@@ -410,14 +404,15 @@ def main():
         v.passes(
             "measured-report-passes",
             "valid",
-            "PASS: Managers line coverage",
+            "gated sources meets the 90% threshold",
             "PASS: application-logic line coverage",
-            "Excluded platform symbols (76 executable lines)",
+            "Excluded platform symbols (79 executable lines)",
         )
         v.falls_short(
             "measured-report-below-threshold-fails",
             "below-threshold",
-            "FAIL: Managers line coverage",
+            "FAIL: Sources/Views/MenuBarView.swift line coverage 50.00%",
+            "FAIL: Sources/Managers/CallbackAuthority.swift line coverage 50.00%",
             "FAIL: application-logic line coverage",
         )
 
@@ -426,29 +421,22 @@ def main():
         v.falls_short(
             "a-ratio-just-below-the-threshold-still-fails",
             "just-below-the-threshold",
-            "FAIL: Managers line coverage 84.99%",
-            "FAIL: application-logic line coverage 84.99%",
+            "FAIL: Sources/Views/MenuBarView.swift line coverage 89.99%",
+            "FAIL: application-logic line coverage 89.99%",
         )
         v.passes(
             "counts-too-large-for-floating-point",
             "counts-beyond-floating-point",
-            "PASS: Managers line coverage 85.00%",
-            "PASS: application-logic line coverage 85.00%",
+            "gated sources meets the 90% threshold",
+            "PASS: application-logic line coverage 90.00%",
         )
 
-        # The two verdicts are independent: expanding the gate did not dissolve the Managers floor,
-        # and the floor does not stand in for the whole population either.
+        # One source below the threshold fails however high the others lift the whole.
         v.falls_short(
-            "managers-below-its-own-floor",
-            "managers-below-floor",
-            "FAIL: Managers line coverage",
+            "one-source-below-the-threshold",
+            "one-source-below-threshold",
+            "FAIL: Sources/Views/MenuBarView.swift line coverage 89.00%",
             "PASS: application-logic line coverage",
-        )
-        v.falls_short(
-            "logic-outside-managers-drags-the-whole-down",
-            "elsewhere-below-whole",
-            "PASS: Managers line coverage",
-            "FAIL: application-logic line coverage",
         )
 
         # The verdict is computed over exactly the sources on disk, wherever they live.
@@ -558,12 +546,12 @@ def main():
         v.passes(
             "excluded-lines-decide-a-borderline-report",
             "exclusion-carries-the-verdict",
-            "PASS: application-logic line coverage 86.00%",
+            "PASS: application-logic line coverage 91.00%",
         )
         v.passes(
             "an-excluded-name-reused-elsewhere-excludes-nothing",
             "symbol-name-reused-elsewhere",
-            "Excluded platform symbols (76 executable lines)",
+            "Excluded platform symbols (79 executable lines)",
             "PASS: application-logic line coverage",
         )
 
@@ -577,16 +565,19 @@ def main():
         v.passes("record-with-minimal-fields-passes", "minimal-record", "PASS:")
         # SecretStore.swift reports 95 covered of 147, of which the excluded symbols carry 16 of
         # 47: both counts leave the ratio, so what remains is 79 of 100 rather than 95 of 100.
-        v.passes(
+        v.falls_short(
             "a-covered-excluded-symbol-leaves-both-counts",
             "partially-covered-exclusion",
             "79.00%  Sources/SecretStore.swift",
-            "PASS:",
+            "FAIL: Sources/SecretStore.swift line coverage 79.00%",
+            "PASS: application-logic line coverage",
         )
-        v.passes(
-            "fully-and-zero-covered-counts-pass",
+        v.falls_short(
+            "fully-and-zero-covered-counts-are-measured",
             "fully-and-zero-covered",
-            "PASS: Managers line coverage 100.00%",
+            "100.00%  Sources/Managers/CallbackAuthority.swift",
+            "FAIL: Sources/Views/MenuBarView.swift line coverage 0.00%",
+            "PASS: application-logic line coverage",
         )
 
         # A checkout under a directory named Sources names its sources the same way.
@@ -598,9 +589,9 @@ def main():
         )
 
         # A gate run where there is nothing to measure says so rather than dividing by an empty
-        # population, whether the whole tree or only the floor's own directory is missing.
-        bare = work / "no-sources"
-        bare.mkdir()
+        # population.
+        bare = work / "no-sources" / "scripts"
+        bare.mkdir(parents=True)
         shutil.copy(GATE, bare / GATE.name)
         v.refuses_path(
             "no-sources-on-disk",
@@ -609,29 +600,9 @@ def main():
             script=bare / GATE.name,
         )
 
-        without_managers = work / "no-managers"
-        without_managers.mkdir()
-        shutil.copy(GATE, without_managers / GATE.name)
-        shutil.copytree(
-            REPO / "Sources",
-            without_managers / "Sources",
-            ignore=shutil.ignore_patterns("Managers"),
-        )
-        v.refuses_path(
-            "no-managers-on-disk",
-            v.fixture(
-                "no-managers-fixture",
-                "valid",
-                prefix=without_managers,
-                names=sources(without_managers),
-            ),
-            "no gated sources with executable lines under Sources/Managers/",
-            script=without_managers / GATE.name,
-        )
-
         without_listed_source = work / "no-listed-source"
-        without_listed_source.mkdir()
-        shutil.copy(GATE, without_listed_source / GATE.name)
+        (without_listed_source / "scripts").mkdir(parents=True)
+        shutil.copy(GATE, without_listed_source / "scripts" / GATE.name)
         shutil.copytree(
             REPO / "Sources",
             without_listed_source / "Sources",
@@ -646,7 +617,7 @@ def main():
                 names=sources(without_listed_source),
             ),
             f"sources listed as carrying no executable lines are not on disk: {SOURCE_WITHOUT_LINES}",
-            script=without_listed_source / GATE.name,
+            script=without_listed_source / "scripts" / GATE.name,
         )
 
     print()

@@ -8,37 +8,45 @@ set -euo pipefail
 #
 # Every Swift source the app compiles is gated application logic. What is excluded is named
 # symbol by symbol, never by directory, so moving a file cannot change whether it is measured.
-# Two verdicts must both hold: Sources/Managers/ keeps its own threshold, and the whole gated
-# population has one as well, so expanding the gate cannot weaken the floor it already had.
+# Two verdicts must both hold: every gated source reaches the threshold on its own, so no file can
+# hide behind the others, and so does the whole gated population.
 #
 # The gate fails closed. A percentage is compared only once the report has been found to measure
 # exactly the gated sources on disk, each carrying at least one executable line, and to carry every
 # symbol the policy excludes. A report that cannot support a verdict exits 2; coverage that was
 # measured and fell short exits 1.
 #
-# Usage:
-# check-coverage.sh                   # run tests with coverage, then check
-# check-coverage.sh path/to.xcresult  # check an existing result bundle
-# check-coverage.sh path/to.json      # check an already-extracted xccov report
+# Usage, from the repository root (a path argument is relative to the root):
+# scripts/check-coverage.sh                   # run tests with coverage, then check
+# scripts/check-coverage.sh path/to.xcresult  # check an existing result bundle
+# scripts/check-coverage.sh path/to.json      # check an already-extracted xccov report
 #
 # The .json form is how verify-coverage-gate.py drives this policy over synthetic reports.
 
 # Single source of truth for the threshold (percent), for both verdicts.
-COVERAGE_MIN=85
+COVERAGE_MIN=90
 
-cd "$(dirname "$0")"
+CDPATH= cd -- "$(dirname -- "$0")/.."
 
 RESULT="${1:-build/TestResults.xcresult}"
 TEST_ARCH="$(uname -m)"
 
 if [ -z "${1:-}" ]; then
   rm -rf "$RESULT"
+  # A source warning fails the build. A file that failed is compiled again in the next run, so an
+  # incremental build cannot hide a warning. The derived data stays below build/, so a disposable
+  # worktree takes it along when it is removed. The suites mostly wait, so three host processes share
+  # them, each with its own test-owned state.
   xcodebuild \
     -project ClipboardTTSApp.xcodeproj \
     -scheme ClipboardTTSApp \
     -destination "platform=macOS,arch=${TEST_ARCH}" \
     -enableCodeCoverage YES \
+    -parallel-testing-enabled YES \
+    -parallel-testing-worker-count 3 \
+    -derivedDataPath build/coverage \
     -resultBundlePath "$RESULT" \
+    SWIFT_TREAT_WARNINGS_AS_ERRORS=YES \
     test
 fi
 
@@ -79,7 +87,6 @@ except ValueError:
     MIN_PCT = None
 APP_SOURCES = {name for name in os.environ["APP_SOURCES"].split("\n") if name}
 APP_TARGET = "ClipboardTTS.app"
-GATED_GROUP = "Managers/"
 
 # Sources that compile to no executable lines, so no coverage record names them. One that gains
 # executable lines is application logic and must be removed from here rather than left unmeasured.
@@ -121,6 +128,11 @@ EXCLUDED_SYMBOLS = (
         "SecretStore.swift",
         "KeychainSecretStore.itemQuery(for:)",
         "builds the query those Keychain calls issue",
+    ),
+    (
+        "Managers/TextExtractionManager.swift",
+        "GeneralPasteboardReader.string(forType:)",
+        "reads the developer's real pasteboard",
     ),
 )
 
@@ -282,25 +294,11 @@ def pct(covered, executable):
     return f"{hundredths // 100}.{hundredths % 100:02d}%"
 
 
-def show(title, names):
-    members = sorted(names)
-    cov = sum(measured[name]["gated"][0] for name in members)
-    ex = sum(measured[name]["gated"][1] for name in members)
-    print(f"\n{title} ({pct(cov, ex)}, {cov}/{ex}):")
-    for name in members:
-        print(f"  {pct(*measured[name]['gated']):>7}  Sources/{name}")
-    return cov, ex
-
-
-gated_names = [name for name in measured if measured[name]["gated"][1] > 0]
-managers = [name for name in gated_names if name.startswith(GATED_GROUP)]
-others = [name for name in gated_names if not name.startswith(GATED_GROUP)]
-if not managers:
-    unmeasurable(f"no gated sources with executable lines under Sources/{GATED_GROUP}")
+gated = {name: record["gated"] for name, record in measured.items() if record["gated"][1] > 0}
 
 print("=== Line coverage (app target) ===")
-m_cov, m_ex = show("Managers  [own %d%% floor]" % MIN_PCT, managers)
-o_cov, o_ex = show("Elsewhere [no floor of its own]", others)
+for name in sorted(gated):
+    print(f"  {pct(*gated[name]):>7}  Sources/{name}")
 
 excluded_lines = sum(record["excluded"][1] for record in measured.values())
 print(f"\nExcluded platform symbols ({excluded_lines} executable lines):")
@@ -308,17 +306,22 @@ for source, symbol, rationale in EXCLUDED_SYMBOLS:
     print(f"  Sources/{source}  {symbol}\n      {rationale}")
 print()
 
-failed = False
-for title, cov, ex in (
-    ("Managers", m_cov, m_ex),
-    ("application-logic", m_cov + o_cov, m_ex + o_ex),
-):
-    # Exactly, rather than nearly: a ratio below the threshold fails however close it is, and one
-    # that reaches it passes.
-    verdict = "FAIL" if cov * 100 < MIN_PCT * ex else "PASS"
-    reached = "is below" if verdict == "FAIL" else "meets"
-    print(f"{verdict}: {title} line coverage {pct(cov, ex)} {reached} the {MIN_PCT}% threshold.")
-    failed = failed or verdict == "FAIL"
-if failed:
+
+def falls_short(covered, executable):
+    """Compared exactly, not nearly: a ratio below the threshold fails however close it is."""
+    return covered * 100 < MIN_PCT * executable
+
+
+low = [name for name in sorted(gated) if falls_short(*gated[name])]
+for name in low:
+    print(f"FAIL: Sources/{name} line coverage {pct(*gated[name])} is below the {MIN_PCT}% threshold.")
+if not low:
+    print(f"PASS: each of the {len(gated)} gated sources meets the {MIN_PCT}% threshold.")
+
+total = tuple(sum(counts) for counts in zip(*gated.values()))
+low_total = falls_short(*total)
+print(f"{'FAIL' if low_total else 'PASS'}: application-logic line coverage {pct(*total)} "
+      f"{'is below' if low_total else 'meets'} the {MIN_PCT}% threshold.")
+if low or low_total:
     sys.exit(1)
 POLICY

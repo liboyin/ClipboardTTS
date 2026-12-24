@@ -1,13 +1,132 @@
 {
+  "languages": [
+    "swift"
+  ],
   "check_docs": {
-    "changed_lines_only": ["README.md", "DESIGN.md", "project-reviews.md", "tasks/open/", "tasks/closed/"],
+    "changed_lines_only": [
+      "README.md",
+      "DESIGN.md",
+      "project-reviews.md",
+      "tasks/open/",
+      "tasks/closed/"
+    ],
     "tasks": {
       "id": "(?:T|B|NB|N|S)\\d+",
-      "title_separators": [":", " —"],
-      "exempt": ["tasks/closed/governance-sync-2026-10-12.md", "tasks/closed/InMemoryDefaults-inert-mutators.md"]
+      "title_separators": [
+        ":",
+        " —"
+      ],
+      "exempt": [
+        "tasks/closed/governance-sync-2026-10-12.md",
+        "tasks/closed/InMemoryDefaults-inert-mutators.md"
+      ]
     }
   },
   "dispatch": {
+    "model": "gpt-6.2-sol",
+    "effort": "high",
     "safety": "Never access the developer's real preferences, Keychain or pasteboard, never contact a live provider, and never read .env."
+  },
+  "sync": {
+    "version": "v5.6.1",
+    "files": {
+      ".agents/README.md": {
+        "sha256": "441285c6eebed796eda22c2e03ff4b0f159496810cb883c2b22e50f614897917",
+        "mode": "644"
+      },
+      ".agents/languages/python.md": {
+        "sha256": "462a061cf77943a6f6cb8b9b283e2eef3976e717dd078fdfbe74369b52d66a3b",
+        "mode": "644"
+      },
+      ".agents/languages/swift.md": {
+        "sha256": "8ab2855470edf0d2ff980905de60869194c025d0a06aff7aee4c7fd9559faf14",
+        "mode": "644"
+      },
+      ".agents/languages/typescript.md": {
+        "sha256": "15d48f29c9ec0bb576950c67f741f01495c20d42fca5be115494eaadf85d6a8d",
+        "mode": "644"
+      },
+      ".agents/skills/adversarial-review/SKILL.md": {
+        "sha256": "81b3958bac1bc4f64552f94f00be7a45a0eb0dbb4aa64c1c709b91f27ab76743",
+        "mode": "644"
+      },
+      ".agents/skills/adversarial-review/references/evidence-reuse.md": {
+        "sha256": "429bbbf4af903824314d375d882431c3d6cf1323c5c27791ff653b26ff6e55a6",
+        "mode": "644"
+      },
+      ".agents/skills/adversarial-review/references/mutate.py": {
+        "sha256": "e34688a428b87265690f57094d13eb5fa4cb6aba1a29413e6856def985232fdb",
+        "mode": "755"
+      },
+      ".agents/skills/adversarial-review/references/review-record.md": {
+        "sha256": "3cd5c9c7662344fd06814707264259988688a73581eee8abb6b405a3e4eaa5b5",
+        "mode": "644"
+      },
+      ".agents/skills/adversarial-review/references/scratch-testing.md": {
+        "sha256": "7c5abf4b13d6ea93ebd515561fec41b2a7fcca1fab0b0c0dd2224cd7d05ec922",
+        "mode": "644"
+      },
+      ".agents/skills/adversarial-review/references/worktree_gates.py": {
+        "sha256": "346c4d651c4d48897afcc202a7fa6b4980a72d183b9ff13d8c91006137b719f3",
+        "mode": "755"
+      },
+      ".agents/skills/grouped-task-execution/SKILL.md": {
+        "sha256": "343eaa5e2332a2df2154b741abb96c024fa09f30df0fa9957905a28e0cd56c24",
+        "mode": "644"
+      },
+      ".agents/skills/project-review/SKILL.md": {
+        "sha256": "f0ee91129746cb27c2ad9a500cf118375da7e217984a14c92502ff850da3cc80",
+        "mode": "644"
+      },
+      ".agents/tools/check_coverage.py": {
+        "sha256": "472c2ba596d1b6325cc3d3d664657a1668628dba6f9a831bdc13209e3dcb9f1a",
+        "mode": "755"
+      },
+      ".agents/tools/check_docs.py": {
+        "sha256": "6a5203f53d46c6d6b8b525a1f06f9612720c2db422eac01cb37e1d01c6f1f636",
+        "mode": "755"
+      },
+      ".agents/tools/close_task.py": {
+        "sha256": "97c7aebc51f4a962dbdac233284ed4eb088a9bb713e4497f45bd938a7493236a",
+        "mode": "755"
+      },
+      ".agents/tools/common.py": {
+        "sha256": "6e83dc537ccab65b401f723b60025533dd2ef6b7a818a82d4ceaf0d43f0977cc",
+        "mode": "644"
+      },
+      ".agents/tools/conformance.py": {
+        "sha256": "44f2a3fe3dc3b79f682f039afd0d38bc5c092c828bd00d3a33ae3c226fdc7660",
+        "mode": "644"
+      },
+      ".agents/tools/dispatch.py": {
+        "sha256": "fe08914ac17fab6bab63a082be79c6d8ad306cc2de110773ea3637f77dead7b2",
+        "mode": "755"
+      },
+      ".agents/tools/relink.py": {
+        "sha256": "fd30d035fdb027bd536802b5e6fa47f4bdec41da6426c67065f51ffa68d3bc89",
+        "mode": "755"
+      },
+      ".agents/tools/sync.py": {
+        "sha256": "f5f18dc3a7c734c213934ff13f5fd73f88aecb3273eb9451e3de7bb90f233112",
+        "mode": "755"
+      },
+      "STYLE.md": {
+        "sha256": "39071be0185f0d624031154bdacd3f3ebbf920255c56d0b308329e810247f592",
+        "mode": "644"
+      },
+      "WORKFLOW.md": {
+        "sha256": "d8aac5f0a232c75fc1614838dbb45009ba8d069994f10b6e92cc9affcd96afa7",
+        "mode": "644"
+      },
+      "tasks/README.md": {
+        "sha256": "ec8312680a0b8f99559494c673b3890ebd1b89a4faa34cb09f73b1dbb5788c6a",
+        "mode": "644"
+      },
+      "scripts/update-dependencies.sh": {
+        "sha256": "4da63a1a0a95470f06408a9251512354074e74ff8fe599190d45efef3e132316",
+        "mode": "755"
+      }
+    },
+    "digest": "d7a2b24833265c5a104a5a4869cc992d8bee9f182d43757b54005d873078d547"
   }
 }
