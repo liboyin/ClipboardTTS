@@ -49,7 +49,7 @@ targets:
     info:
       path: Sources/Info.plist
       properties:
-        CFBundleShortVersionString: "1.0.6"
+        CFBundleShortVersionString: "1.0.7"
         ClipboardTTSCommit: $(CLIPBOARDTTS_COMMIT)
         LSUIElement: true
         NSServices:
