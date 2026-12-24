@@ -2199,8 +2199,9 @@ def run_shares(names, jobs, command):
     A share gets a process of its own because cases change what a process shares, such as its environment and its
     signal handlers. A share passes only if its process exits 0 and its last line counts every case it was given, so
     one that crashed or ran fewer cases fails the run. A Ctrl-C reaches every share from the terminal. It is held here
-    from before the first share starts, so that no share starts after it and every started one has ended, its cleanup
-    included, before it acts. A share that cannot be started raises only after that too.
+    from before the first share starts until every started share has ended, its cleanup included. Once it is held, no
+    other share is started, except one whose start was already under way. A share that cannot be started raises only
+    after the started ones have ended too.
     """
     shares, held, passed, failed = [], [], 0, False
     with contextlib.ExitStack() as outputs:
@@ -2209,10 +2210,10 @@ def run_shares(names, jobs, command):
             signal.signal(signal.SIGINT, lambda signum, _frame: held.append(signum))
         try:
             for index in range(min(jobs, len(names))):
-                if held:
-                    break
                 output = outputs.enter_context(tempfile.TemporaryFile())
                 share = names[index::jobs]
+                if held:  # checked last, so that only a share already being started can follow a Ctrl-C
+                    break
                 shares.append((share, output, subprocess.Popen([*command, *share], stdout=output)))
         finally:
             for _, _, process in shares:
@@ -2479,6 +2480,20 @@ def a_run_stopped_while_it_starts_waits_for_the_shares_it_started(root):
 
     ended = finished_shares(root, ["a", "b", "c"], launch=interrupted)
     assert ended == ("KeyboardInterrupt", "ab"), f"b was already starting, and c must not start: {ended}"
+    temporary_file, opened = tempfile.TemporaryFile, []
+
+    def interrupted_output(*args, **options):
+        opened.append(temporary_file(*args, **options))
+        if len(opened) == 2:
+            os.kill(os.getpid(), signal.SIGINT)
+        return opened[-1]
+
+    tempfile.TemporaryFile = interrupted_output
+    try:
+        ended = finished_shares(root, ["a", "b", "c"])
+    finally:
+        tempfile.TemporaryFile = temporary_file
+    assert ended == ("KeyboardInterrupt", "a"), f"b must not start after an interrupt while its output opens: {ended}"
     ended = finished_shares(root, ["a", "b", "c"], launch=failing)
     assert ended == ("OSError", "a"), ended
 
