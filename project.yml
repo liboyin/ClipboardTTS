@@ -47,7 +47,7 @@ targets:
     info:
       path: Sources/Info.plist
       properties:
-        CFBundleShortVersionString: "1.0.5"
+        CFBundleShortVersionString: "1.0.6"
         LSUIElement: true
         NSServices:
           - NSMenuItem:
