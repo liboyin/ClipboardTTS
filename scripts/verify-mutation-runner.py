@@ -2615,7 +2615,8 @@ def main(argv=None, cases=None):
     # Git variable of a caller may name another repository either, because the fixtures would then write to that one.
     for name in [name for name in os.environ if name.startswith("GIT_")]:
         del os.environ[name]
-    os.environ.update(GIT_CONFIG_GLOBAL=os.devnull, GIT_CONFIG_NOSYSTEM="1")
+    # XDG_CONFIG_HOME holds Git's default ignore and attributes files, which it reads whatever the configuration says.
+    os.environ.update(GIT_CONFIG_GLOBAL=os.devnull, GIT_CONFIG_NOSYSTEM="1", XDG_CONFIG_HOME=os.devnull)
     failures = [failure for failure in (run_case(name, check) for name, check in selected) if failure]
     for failure in failures:
         print(f"FAIL {failure}")
@@ -2880,15 +2881,19 @@ def this_verifier_neither_writes_nor_reads_a_caller_s_git_state(root):
     git("add", ".")
     state = lambda: (git("rev-parse", "HEAD"), (caller / ".git" / "index").read_bytes(), git("status", "--porcelain"))
     before = state()
-    # The home directory of this caller signs every commit with a program that fails, so a fixture that read it would too.
+    # The home directory of this caller signs every commit with a program that fails, and ignores every Swift file, so
+    # a fixture that read either would fail. Git finds the ignore file there with or without XDG_CONFIG_HOME.
     home = root / "home"
-    home.mkdir()
+    (home / ".config" / "git").mkdir(parents=True)
+    (home / ".config" / "git" / "ignore").write_text("*.swift\n")
     (home / ".gitconfig").write_text("[commit]\n\tgpgsign = true\n[gpg]\n\tprogram = /usr/bin/false\n")
     variables = {"GIT_DIR": str(caller / ".git"), "GIT_WORK_TREE": str(caller),
                  "GIT_INDEX_FILE": str(caller / ".git" / "index"), "HOME": str(home)}
-    for jobs, names in (("1", ["only_selects"]), ("2", ["only_selects", "every_judged_verdict_exits_zero"])):
+    for jobs, names, settings in (("1", ["only_selects"], ""),
+                                  ("2", ["only_selects", "every_judged_verdict_exits_zero"], str(home / ".config"))):
         result = subprocess.run([sys.executable, str(pathlib.Path(__file__).resolve()), "--jobs", jobs, *names],
-                                capture_output=True, text=True, timeout=60, env={**os.environ, **variables})
+                                capture_output=True, text=True, timeout=60,
+                                env={**os.environ, **variables, "XDG_CONFIG_HOME": settings})
         assert state() == before, f"a fixture wrote to the caller's repository with {jobs} jobs"
         assert (result.returncode, result.stdout) == (0, f"{len(names)}/{len(names)} cases passed\n"), result.stdout + result.stderr
 
