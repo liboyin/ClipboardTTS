@@ -1,23 +1,56 @@
 #!/usr/bin/env bash
+# Builds the app from an empty directory, archives it, and checks the app inside that archive.
+# An archive exists only after every check has passed: the version is project.yml's, the program holds
+# no coverage instrumentation, and the signature is valid. scripts/verify-package.py verifies this.
 set -euo pipefail
-
 CDPATH= cd -- "$(dirname -- "$0")/.."
+
+fail() {
+  echo "error: $*" >&2
+  exit 1
+}
+
+VERSION="$(sed -n 's/^ *CFBundleShortVersionString: "\([^"]*\)" *$/\1/p' project.yml)"
+[[ "$VERSION" =~ ^[0-9]+(\.[0-9]+)+$ ]] || fail "project.yml must set CFBundleShortVersionString to one version"
+
+# Nothing of an earlier build can end up in this one, and a failed run leaves no archive of an earlier one.
+OUTPUT="$(pwd)/build/package"
+rm -rf "$OUTPUT"
+xcodegen generate
 
 xcodebuild \
   -project ClipboardTTSApp.xcodeproj \
   -scheme ClipboardTTSApp \
   -configuration Release \
-  -derivedDataPath build \
+  -derivedDataPath "$OUTPUT" \
   CODE_SIGN_IDENTITY="-" \
   CODE_SIGNING_REQUIRED=YES \
   CODE_SIGNING_ALLOWED=YES \
   build
 
-APP="$(pwd)/build/Build/Products/Release/ClipboardTTS.app"
+APP="$OUTPUT/Build/Products/Release/ClipboardTTS.app"
+ARCHIVE="$OUTPUT/ClipboardTTS.zip"
+ditto -c -k --norsrc --noextattr --keepParent "$APP" "$OUTPUT/unchecked.zip"
 
-cat <<EOF
+# The checks read the app that a user will unpack, not the one in the build directory.
+ditto -x -k "$OUTPUT/unchecked.zip" "$OUTPUT/unpacked"
+UNPACKED="$OUTPUT/unpacked/ClipboardTTS.app"
+BUILT_VERSION="$(plutil -extract CFBundleShortVersionString raw "$UNPACKED/Contents/Info.plist")" \
+  || fail "the built app states no version"
+[ "$BUILT_VERSION" = "$VERSION" ] || fail "the built app says version $BUILT_VERSION, and project.yml says $VERSION"
+LOAD_COMMANDS="$(otool -l "$UNPACKED/Contents/MacOS/ClipboardTTS")" || fail "the built program cannot be read"
+if grep -qiE '__llvm_(cov|prf)' <<< "$LOAD_COMMANDS"; then
+  fail "the built program holds coverage instrumentation, which belongs only in a test build"
+fi
+codesign --verify --strict --deep "$UNPACKED" || fail "the signature of the built app is not valid"
+rm -rf "$OUTPUT/unpacked"
+mv "$OUTPUT/unchecked.zip" "$ARCHIVE"
 
-Built: $APP
+cat <<EOT
+
+Built and checked: ClipboardTTS $VERSION
+App:     $APP
+Archive: $ARCHIVE
 
 --- Share the following with users ---
 
@@ -31,4 +64,4 @@ ClipboardTTS first-run instructions:
 
 Step 2 is required because the app is ad-hoc signed, not notarized by Apple;
 without it, Gatekeeper will refuse to open it.
-EOF
+EOT

@@ -17,11 +17,10 @@ Native macOS menu bar app (Swift/SwiftUI, macOS 14+) that reads clipboard text a
 To build your own copy, install the tools in [Requirements](#requirements), then run these commands from this repository:
 
 ```sh
-xcodegen generate
 scripts/package.sh
 ```
 
-1. Move `build/Build/Products/Release/ClipboardTTS.app` to `/Applications`. If you received a packaged copy, move that app instead and follow the first-run instructions supplied by [package.sh](scripts/package.sh).
+1. Move `build/package/Build/Products/Release/ClipboardTTS.app` to `/Applications`. If you received a packaged copy, move that app instead and follow the first-run instructions supplied by [package.sh](scripts/package.sh).
 2. Launch ClipboardTTS from `/Applications` and open its menu-bar icon; it has no Dock icon.
 3. Click the gear button to open **Settings** and select a provider in the sidebar. For OpenAI or Gemini, enter your API key and choose a model and voice. For Custom, configure your server's full speech URL, model, voice, key if required, and PCM sample rate; [Local Kokoro Server](#local-kokoro-server) gives a local setup.
 4. Click **Test Voice** to check the configuration. Then copy text, open the menu-bar icon, and click **Speak Copied Text**. If the button says **Clear Buffer**, click it first to discard the previous speech, then click **Speak Copied Text**.
@@ -167,6 +166,8 @@ Running natively removes most of Docker's latency. The GPU halves generation tim
 
 ## Packaging
 
-To distribute locally without an Apple Developer Program account (ad-hoc signed, not notarized), run `scripts/package.sh`. It names no destination, so `xcodebuild` builds for the first one it matches, which on an Apple silicon Mac is `arm64` alone. Package on Apple silicon, because the app is distributed for it only.
+To distribute locally without an Apple Developer Program account (ad-hoc signed, not notarized), run `scripts/package.sh`. It builds from an empty `build/package/` and writes `build/package/ClipboardTTS.zip`. The archive appears only after the app inside it has passed three checks: it has the version of `project.yml`, it holds no coverage instrumentation, and its signature is valid. `scripts/verify-package.py` verifies these checks with stand-in builds, and the gates run it.
+
+The script names no destination, so `xcodebuild` builds for the first one it matches, which on an Apple silicon Mac is `arm64` alone. Package on Apple silicon, because the app is distributed for it only.
 
 The right-click service stays out of the Services menu until it is enabled once in System Settings → Keyboard → Keyboard Shortcuts… → Services → Text → "Speak Selected Text with Clipboard TTS". An app already open when it is enabled may need relaunching before its context menu lists it.

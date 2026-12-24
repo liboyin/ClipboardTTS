@@ -1,0 +1,176 @@
+#!/usr/bin/env python3
+"""Verifies that package.sh ships only an app that passes its checks, without Xcode or the network.
+
+Each case runs the real script in a directory of its own, where xcodegen and xcodebuild are stand-ins. The
+stand-in build installs a small program that clang compiled and codesign signed, so the script's own tools
+judge a real binary. A case spoils one thing and expects the script to name it and to leave no archive.
+"""
+
+import os
+import pathlib
+import plistlib
+import shutil
+import subprocess
+import sys
+import tempfile
+
+REPO = pathlib.Path(__file__).resolve().parents[1]
+VERSION = "7.8.9"
+XCODEGEN = '#!/bin/sh\n[ "$1" = generate ] && echo generate >> calls.txt\n'
+# Refuses a derived-data directory that already exists, as a build that must start from nothing would show.
+XCODEBUILD = """#!/bin/sh
+echo build >> calls.txt
+while [ $# -gt 0 ]; do [ "$1" = -derivedDataPath ] && derived="$2"; shift; done
+[ -e "$derived" ] && { echo "the build directory was not empty" >&2; exit 70; }
+[ -e build-fails ] && exit 65
+mkdir -p "$derived/Build/Products/Release" && cp -R product/ClipboardTTS.app "$derived/Build/Products/Release/"
+"""
+
+
+def run(*command, **options):
+    return subprocess.run(command, capture_output=True, text=True, timeout=60, **options)
+
+
+def make_app(product, program, version):
+    """Installs program as a signed ClipboardTTS.app that states version."""
+    app = product / "ClipboardTTS.app"
+    (app / "Contents/MacOS").mkdir(parents=True)
+    (app / "Contents/Resources").mkdir()
+    (app / "Contents/Resources/LICENSE").write_text("license\n")
+    shutil.copy(program, app / "Contents/MacOS/ClipboardTTS")
+    info = {"CFBundleExecutable": "ClipboardTTS", "CFBundleIdentifier": "test.package", "CFBundlePackageType": "APPL"}
+    if version:
+        info["CFBundleShortVersionString"] = version
+    (app / "Contents/Info.plist").write_bytes(plistlib.dumps(info))
+    signed = run("codesign", "--force", "--sign", "-", str(app))
+    assert signed.returncode == 0, signed.stderr
+    return app
+
+
+class Case:
+    """One checkout of the script, and what running it left behind."""
+
+    def __init__(self, root, program, version=VERSION, project_versions=(VERSION,)):
+        self.root = root
+        (root / "scripts").mkdir()
+        shutil.copy(REPO / "scripts/package.sh", root / "scripts/package.sh")
+        (root / "project.yml").write_text(
+            "info:\n  properties:\n" + "".join(f'    CFBundleShortVersionString: "{v}"\n' for v in project_versions))
+        tools = root / "tools"
+        tools.mkdir()
+        for name, text in (("xcodegen", XCODEGEN), ("xcodebuild", XCODEBUILD)):
+            (tools / name).write_text(text)
+            (tools / name).chmod(0o755)
+        self.app = make_app(root / "product", program, version)
+        self.output = root / "build/package"
+        self.archive = self.output / "ClipboardTTS.zip"
+
+    def package(self):
+        environment = {**os.environ, "PATH": f"{self.root / 'tools'}:/usr/bin:/bin"}
+        self.result = run(str(self.root / "scripts/package.sh"), cwd=self.root, env=environment)
+        calls = self.root / "calls.txt"
+        self.calls = calls.read_text().split() if calls.exists() else []
+        return self
+
+    def refuses(self, reason):
+        self.package()
+        assert self.result.returncode != 0, f"the script succeeded: {self.result.stdout}"
+        assert reason in self.result.stderr, f"expected {reason!r} in: {self.result.stderr}"
+        assert "Share the following" not in self.result.stdout, "a refused app must not be offered to users"
+        assert not self.archive.exists(), "a refused run must leave no archive"
+
+
+def a_sound_app_is_archived_whole(root, plain, _instrumented):
+    case = Case(root, plain).package()
+    assert case.result.returncode == 0, case.result.stderr
+    assert case.calls == ["generate", "build"], case.calls
+    assert f"Built and checked: ClipboardTTS {VERSION}" in case.result.stdout, case.result.stdout
+    assert str(case.archive) in case.result.stdout, case.result.stdout
+    assert run("ditto", "-x", "-k", str(case.archive), str(root / "user")).returncode == 0
+    assert run("codesign", "--verify", "--strict", str(root / "user/ClipboardTTS.app")).returncode == 0
+    assert sorted(p.name for p in case.output.iterdir()) == ["Build", "ClipboardTTS.zip"], "scratch files were left"
+
+
+def an_app_with_another_version_is_refused(root, plain, _instrumented):
+    Case(root, plain, version="7.8.8").refuses(f"says version 7.8.8, and project.yml says {VERSION}")
+
+
+def an_app_without_a_version_is_refused(root, plain, _instrumented):
+    Case(root, plain, version=None).refuses("states no version")
+
+
+def an_instrumented_program_is_refused(root, _plain, instrumented):
+    Case(root, instrumented).refuses("holds coverage instrumentation")
+
+
+def an_app_changed_after_signing_is_refused(root, plain, _instrumented):
+    case = Case(root, plain)
+    (case.app / "Contents/Resources/LICENSE").write_text("changed\n")
+    case.refuses("signature of the built app is not valid")
+
+
+def an_app_that_its_archive_spoils_is_refused(root, plain, _instrumented):
+    # The app in the build directory stays sound, so only a check of the unpacked one can see this.
+    case = Case(root, plain)
+    (root / "tools/ditto").write_text('#!/bin/sh\n/usr/bin/ditto "$@" || exit\n[ "$1" = -x ] || exit 0\n'
+                                      'for last; do :; done; echo spoiled > "$last/ClipboardTTS.app/Contents/Resources/LICENSE"\n')
+    (root / "tools/ditto").chmod(0o755)
+    case.refuses("signature of the built app is not valid")
+
+
+def an_app_without_a_program_is_refused(root, plain, _instrumented):
+    case = Case(root, plain)
+    (case.app / "Contents/MacOS/ClipboardTTS").unlink()
+    case.refuses("the built program cannot be read")
+
+
+def a_project_without_one_version_is_refused_before_a_build(root, plain, _instrumented):
+    for index, versions in enumerate(((), (VERSION, "7.9.0"), ("next",))):
+        (root / str(index)).mkdir()
+        case = Case(root / str(index), plain, project_versions=versions)
+        case.refuses("must set CFBundleShortVersionString to one version")
+        assert case.calls == [], case.calls
+
+
+def nothing_of_an_earlier_run_survives(root, plain, _instrumented):
+    # The stand-in build refuses a directory that exists, and the failed run must not leave the old archive to ship.
+    case = Case(root, plain)
+    case.output.mkdir(parents=True)
+    case.archive.write_text("the archive of an earlier release")
+    assert case.package().result.returncode == 0, case.result.stderr
+    (root / "build-fails").touch()
+    case.refuses("")
+
+
+CASES = [a_sound_app_is_archived_whole, an_app_with_another_version_is_refused, an_app_without_a_version_is_refused,
+         an_instrumented_program_is_refused, an_app_changed_after_signing_is_refused,
+         an_app_that_its_archive_spoils_is_refused, an_app_without_a_program_is_refused,
+         a_project_without_one_version_is_refused_before_a_build, nothing_of_an_earlier_run_survives]
+
+
+def main():
+    if sys.flags.optimize:
+        sys.exit("error: Python's optimization removes the assertions that every case checks with")
+    failures = []
+    with tempfile.TemporaryDirectory() as directory:
+        base = pathlib.Path(directory).resolve()
+        (base / "main.c").write_text("int main(void) { return 0; }\n")
+        for name, flags in (("plain", []), ("instrumented", ["-fprofile-instr-generate", "-fcoverage-mapping"])):
+            built = run("xcrun", "clang", *flags, "-o", str(base / name), str(base / "main.c"))
+            if built.returncode:
+                sys.exit(f"error: clang could not build the {name} program: {built.stderr}")
+        for case in CASES:
+            root = base / case.__name__
+            root.mkdir()
+            try:
+                case(root, base / "plain", base / "instrumented")
+            except Exception as error:  # a crash is this case's failure, and the rest still run
+                failures.append(f"{case.__name__}: {type(error).__name__}: {error}")
+    for failure in failures:
+        print(f"FAIL {failure}")
+    print(f"{len(CASES) - len(failures)}/{len(CASES)} packaging cases passed")
+    sys.exit(1 if failures else 0)
+
+
+if __name__ == "__main__":
+    main()

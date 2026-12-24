@@ -5,6 +5,7 @@ CDPATH= cd -- "$(dirname -- "${BASH_SOURCE[0]}")/.."
 .agents/tools/sync.py --check
 .agents/tools/check_docs.py
 scripts/verify-coverage-gate.py
+scripts/verify-package.py
 # The toolchain, for the completion record. A missing tool stops the script here.
 sw_vers -productVersion
 xcodebuild -version

@@ -35,6 +35,7 @@ The sections below add what is specific to this project. Each one is a heading, 
 `scripts/run-gates.sh` adds these gates to the default script:
 
 - `scripts/verify-coverage-gate.py` verifies the coverage policy against synthetic reports.
+- `scripts/verify-package.py` verifies that `scripts/package.sh` refuses an unsound app, with stand-in builds.
 - A Debug build of the app runs strict SwiftLint and complete strict concurrency, with signing disabled. A source warning fails it.
 - `scripts/check-coverage.sh` runs the tests and owns the coverage policy. It excludes only the platform symbols that it lists with their reasons, and each threshold is the shared 90%.
 
