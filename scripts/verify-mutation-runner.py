@@ -2198,23 +2198,28 @@ def run_shares(names, jobs, command):
 
     A share gets a process of its own because cases change what a process shares, such as its environment and its
     signal handlers. A share passes only if its process exits 0 and its last line counts every case it was given, so
-    one that crashed or ran fewer cases fails the run. A Ctrl-C reaches every share from the terminal; it is raised
-    here only after they have all ended, so that none is still cleaning up when this process is gone.
+    one that crashed or ran fewer cases fails the run. A Ctrl-C reaches every share from the terminal. It is held here
+    from before the first share starts, so that no share starts after it and every started one has ended, its cleanup
+    included, before it acts. A share that cannot be started raises only after that too.
     """
-    shares, interrupted, passed, failed = [], False, 0, False
+    shares, held, passed, failed = [], [], 0, False
     with contextlib.ExitStack() as outputs:
-        for index in range(min(jobs, len(names))):
-            output = outputs.enter_context(tempfile.TemporaryFile())
-            share = names[index::jobs]
-            shares.append((share, output, subprocess.Popen([*command, *share], stdout=output)))
-        for _, _, process in shares:
-            while process.poll() is None:
-                try:
-                    process.wait()
-                except KeyboardInterrupt:
-                    interrupted = True
-        if interrupted:
-            raise KeyboardInterrupt
+        previous = signal.getsignal(signal.SIGINT)
+        if previous is not signal.SIG_IGN:  # the shares inherit an ignored SIGINT, but not a handler
+            signal.signal(signal.SIGINT, lambda signum, _frame: held.append(signum))
+        try:
+            for index in range(min(jobs, len(names))):
+                if held:
+                    break
+                output = outputs.enter_context(tempfile.TemporaryFile())
+                share = names[index::jobs]
+                shares.append((share, output, subprocess.Popen([*command, *share], stdout=output)))
+        finally:
+            for _, _, process in shares:
+                process.wait()
+            signal.signal(signal.SIGINT, previous)
+            if held:
+                signal.raise_signal(signal.SIGINT)  # the handler it arrived under acts on it now
         for share, output, process in shares:
             output.seek(0)
             *report, count = output.read().decode(errors="replace").rstrip("\n").split("\n")
@@ -2412,22 +2417,88 @@ def a_share_that_fails_or_does_not_account_for_its_cases_fails_the_run(root):
         assert run_shares_quietly(["a", "b"], 2, command) == (1, reported), body
 
 
-@case
-def an_interrupted_run_waits_for_every_share(root):
-    # The first share interrupts its parent and then takes a moment to clean up, as a real one does.
-    command = share_command(root, "if names == ['a']:\n    os.kill(os.getppid(), signal.SIGINT)\n"
-                                  "time.sleep(0.5)\n"
-                                  f"(pathlib.Path({str(root)!r}) / f'cleaned-{{names[0]}}').write_text('')\n")
-    before = signal.signal(signal.SIGINT, signal.default_int_handler)
+def finished_shares(root, names, body="", launch=subprocess.Popen, disposition=signal.default_int_handler):
+    """Runs one share for each name, started by launch while SIGINT has this disposition.
+
+    Each share runs body, takes a moment to clean up as a real one does, and leaves a mark. Returns how the run ended
+    and the shares whose marks were there when it did. Every share is reaped here, even one the run did not wait for.
+    """
+    command = share_command(root, body + "time.sleep(0.5)\n"
+                                  f"(pathlib.Path({str(root)!r}) / f'cleaned-{{names[0]}}').write_text('')\n"
+                                  "print('1/1 cases passed')\n")
+    started, popen = [], subprocess.Popen
+
+    def recorded(*args, **options):
+        started.append(launch(*args, **options))
+        return started[-1]
+
+    before = signal.signal(signal.SIGINT, disposition)
+    subprocess.Popen = recorded
     try:
         try:
-            outcome = run_shares_quietly(["a", "b"], 2, command)
-        except KeyboardInterrupt:
-            outcome = "interrupted"
-        cleaned = sorted(path.name for path in root.glob("cleaned-*"))
+            outcome = run_shares_quietly(names, len(names), command)
+        except (KeyboardInterrupt, OSError) as error:
+            outcome = type(error).__name__
+        cleaned = "".join(sorted(path.name[-1] for path in root.glob("cleaned-*")))
+        restored = signal.getsignal(signal.SIGINT) is disposition
     finally:
+        subprocess.Popen = popen
         signal.signal(signal.SIGINT, before)
-    assert (outcome, cleaned) == ("interrupted", ["cleaned-a", "cleaned-b"]), (outcome, cleaned)
+        for process in started:
+            process.wait()
+        for mark in root.glob("cleaned-*"):
+            mark.unlink()
+    assert restored, "the run left another SIGINT handler installed"
+    return outcome, cleaned
+
+
+@case
+def an_interrupted_run_waits_for_every_share(root):
+    interrupt = "if names == ['b']:\n    os.kill(os.getppid(), signal.SIGINT)\n"  # the last share, so both have started
+    ended = finished_shares(root, ["a", "b"], interrupt)
+    assert ended == ("KeyboardInterrupt", "ab"), ended
+    # Where SIGINT is ignored, as for a background job of a script, it is ignored by the shares too.
+    ended = finished_shares(root, ["a", "b"], interrupt + "os.kill(os.getpid(), signal.SIGINT)\n",
+                            disposition=signal.SIG_IGN)
+    assert ended == ((0, "2/2 cases passed\n"), "ab"), ended
+
+
+@case
+def a_run_stopped_while_it_starts_waits_for_the_shares_it_started(root):
+    popen = subprocess.Popen
+
+    def interrupted(command, **options):
+        if command[-1] == "b":
+            os.kill(os.getpid(), signal.SIGINT)
+        return popen(command, **options)
+
+    def failing(command, **options):
+        if command[-1] == "b":
+            raise OSError("no more processes")
+        return popen(command, **options)
+
+    ended = finished_shares(root, ["a", "b", "c"], launch=interrupted)
+    assert ended == ("KeyboardInterrupt", "ab"), f"b was already starting, and c must not start: {ended}"
+    ended = finished_shares(root, ["a", "b", "c"], launch=failing)
+    assert ended == ("OSError", "a"), ended
+
+
+@case
+def several_cases_are_split_unless_one_job_is_asked_for(_root):
+    global run_shares
+    names = ["classify/a_passing_run_survives", "every_case_has_a_distinct_name_that_selects_it_alone"]
+    split, original = [], run_shares
+
+    def recorded(names, jobs, _command):
+        split.append((names, jobs))
+        return 7  # an exit code of its own, so that main is seen to return it
+
+    run_shares = recorded
+    try:
+        codes = [run_main([*options, *names], None)[0] for options in ([], ["--jobs", "2"], ["--jobs", "1"])]
+    finally:
+        run_shares = original
+    assert (codes, split) == ([7, 7, 0], [(names, 4), (names, 2)]), (codes, split)
 
 
 @case
