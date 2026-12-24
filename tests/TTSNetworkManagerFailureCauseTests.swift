@@ -95,6 +95,7 @@ final class TTSNetworkManagerFailureCauseTests: MockURLProtocolTestCase {
         // sends the user to the wrong place. Without an answer that advice is still right.
         let cases: [(status: Int?, expected: String)] = [
             (401, "Authentication failed (HTTP 401). Check your API key and try again."),
+            (404, "Speech request failed (HTTP 404)."), // Not Gemini's message about its model.
             (429, TTSNetworkManager.usageLimitFailure(statusCode: 429)),
             (503, "Speech request failed (HTTP 503)."),
             (nil, TTSNetworkManager.unreachableServiceFailure)
