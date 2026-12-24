@@ -128,6 +128,8 @@ def a_project_without_one_version_is_refused_before_a_build(root, plain, _instru
     for index, versions in enumerate(((), (VERSION, "7.9.0"), ("next",))):
         (root / str(index)).mkdir()
         case = Case(root / str(index), plain, project_versions=versions)
+        case.output.mkdir(parents=True)
+        case.archive.write_text("the archive of an earlier release")
         case.refuses("must set CFBundleShortVersionString to one version")
         assert case.calls == [], case.calls
 

@@ -10,12 +10,14 @@ fail() {
   exit 1
 }
 
+# This comes before anything that can fail: nothing of an earlier build can end up in this one,
+# and a failed run leaves no archive of an earlier one.
+OUTPUT="$(pwd)/build/package"
+rm -rf "$OUTPUT"
+
 VERSION="$(sed -n 's/^ *CFBundleShortVersionString: "\([^"]*\)" *$/\1/p' project.yml)"
 [[ "$VERSION" =~ ^[0-9]+(\.[0-9]+)+$ ]] || fail "project.yml must set CFBundleShortVersionString to one version"
 
-# Nothing of an earlier build can end up in this one, and a failed run leaves no archive of an earlier one.
-OUTPUT="$(pwd)/build/package"
-rm -rf "$OUTPUT"
 xcodegen generate
 
 xcodebuild \
