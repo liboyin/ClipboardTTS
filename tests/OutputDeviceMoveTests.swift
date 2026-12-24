@@ -94,6 +94,29 @@ final class OutputDeviceMoveTests: XCTestCase {
         }
     }
 
+    func testAReportUnderAnEngineThatTheFormatStoppedLeavesThePauseToTheNotification() {
+        // WHY: Both signals tell of one switch. If the report paused the speech too, the user could press Play before
+        // the notification is handled, and it would pause the speech a second time.
+        let context = makeConfigurationChangePlayer(holdingRecoveries: true)
+        let player = context.player
+        defer { player.stop() }
+        startPlayingStream(in: context)
+        context.outputDevice.move(to: 2)
+        context.engine.stop()
+        context.outputDevice.report()
+        postConfigurationChange(in: context)
+
+        context.heldRecoveries!.runNextRecovery()
+        XCTAssertTrue(player.isPlaying, "The report must not pause the speech.")
+        XCTAssertFalse(context.engine.isRunning, "The report must not restart the engine.")
+        context.heldRecoveries!.runNextRecovery()
+        XCTAssertFalse(player.isPlaying)
+
+        player.play()
+        XCTAssertEqual(context.heldRecoveries!.heldCount, 0)
+        XCTAssertTrue(player.isNodePlaying)
+    }
+
     func testAMoveRevokesThePendingAutomaticStart() {
         // WHY: Speech that is about to start by itself would start on an output that nobody chose for it.
         let context = makeConfigurationChangePlayer()

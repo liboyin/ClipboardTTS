@@ -831,15 +831,18 @@ extension AudioPlayerManager {
         }
     }
 
-    /// Recovers as from a configuration change if the engine plays through another device than the
+    /// Recovers as from a configuration change if the running engine plays through another device than the
     /// accepted one, and answers whether it does. Main-thread confined, and never called on `bufferQueue`.
     ///
-    /// A report of the accepted device is a repeated one, or the echo of a start.
+    /// A report of the accepted device is a repeated one, or the echo of a start. A stopped engine is left alone:
+    /// its next start accepts the device it then has. If a change of format stopped it, the notification of that
+    /// is on its way, and a recovery here as well would pause the speech twice for one switch.
     ///
     /// A move under speech that only Play can start is accepted and changes nothing else. The recovery would
-    /// start an idle engine, or put off its release, and a running engine keeps the Mac awake.
+    /// put off the release of the idle engine, which keeps the Mac awake.
     @discardableResult
     fileprivate func pauseIfOutputMoved() -> Bool {
+        guard engine.isRunning else { return false }
         let device = outputDeviceMonitor.currentDevice(engine)
         guard device != acceptedOutputDevice else { return false }
         acceptedOutputDevice = device
