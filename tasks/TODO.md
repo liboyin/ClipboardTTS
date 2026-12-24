@@ -18,6 +18,7 @@ No Blocking finding is open, and no Nit is open. No open task is bounded for imp
 
 - T8 comes from the [2026-11-17 review](../project-reviews.md#full-project-review--2026-11-17). The user deferred T8 (D54).
 - T13 (seek on a stopped engine) comes from the [2026-12-24 review](../project-reviews.md#full-project-review--2026-12-24). It waits for no decision.
+- T18 (mutation runner) and T19 (build in the About panel) come from the friction report of 2026-12-24. The user approved both. They depend on nothing, and T18 makes the evidence of later tasks cheaper.
 
 ## Shared constraints
 
@@ -35,6 +36,8 @@ No Blocking finding is open, and no Nit is open. No open task is bounded for imp
 
 - [T8](open/T8.md) — Non-blocking proposal, deferred by the user. The packaged app is signed without the hardened runtime.
 - [T13](open/T13.md) — Non-blocking. A seek does not check for a stopped engine as the underrun resume does.
+- [T18](open/T18.md) — Non-blocking. The mutation runner runs one mutant at a time and writes no evidence for a record.
+- [T19](open/T19.md) — Non-blocking. The About panel cannot tell two builds of one version apart.
 
 ## Deferred findings
 
