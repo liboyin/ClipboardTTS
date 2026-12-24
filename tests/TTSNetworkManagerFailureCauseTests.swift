@@ -47,13 +47,16 @@ final class TTSNetworkManagerFailureCauseTests: MockURLProtocolTestCase {
 
     func testAnErrorBodyIsReadAcrossChunksUpToItsMaximum() {
         // WHY: URLSession may split a body anywhere, and a provider decides how long it is. The request
-        // must not hold more than its maximum, so a longer body is cut and names no cause.
+        // must not hold more than its maximum, so an error that does not end within it names no cause.
+        // One that does was read whole, so the padding cut after it must not cost the user its message.
         let maximum = GeminiErrorCause.maximumBodyByteCount
         let empty = errorBody("INVALID_ARGUMENT", reason: "API_KEY_INVALID", padding: 0).count
-        for (excess, expected) in [(0, "Authentication failed (HTTP 400). Check your API key and try again."),
-                                   (1, generic400)] {
-            let body = errorBody("INVALID_ARGUMENT", reason: "API_KEY_INVALID", padding: maximum - empty + excess)
-            XCTAssertEqual(body.count, maximum + excess)
+        let authenticationFailure = "Authentication failed (HTTP 400). Check your API key and try again."
+        let full = errorBody("INVALID_ARGUMENT", reason: "API_KEY_INVALID", padding: maximum - empty)
+        let cut = errorBody("INVALID_ARGUMENT", reason: "API_KEY_INVALID", padding: maximum - empty + 1)
+        XCTAssertEqual([full.count, cut.count], [maximum, maximum + 1])
+        for (body, expected) in [(full, authenticationFailure), (cut, generic400),
+                                 (full + Data(" \n".utf8), authenticationFailure)] {
             let manager = makeManager(gemini)
             let requestStarted = expectation(description: "The request starts")
             let releaseResponse = DispatchSemaphore(value: 0)

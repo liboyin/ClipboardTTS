@@ -19,7 +19,8 @@ enum GeminiErrorCause: Equatable {
 
     /// Reads the cause from a response body, or returns nil when the body names none of them.
     ///
-    /// A body cut at the maximum is no longer valid JSON, so it names none.
+    /// An error cut at the maximum is no longer valid JSON, so it names none. An error that is complete
+    /// before the maximum still names its cause, even if blank padding after it was cut.
     init?(errorBody: Data) {
         guard let json = try? JSONSerialization.jsonObject(with: errorBody) as? [String: Any],
               let error = json["error"] as? [String: Any] else { return nil }
