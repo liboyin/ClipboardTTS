@@ -2611,7 +2611,10 @@ def main(argv=None, cases=None):
     if not in_process and len(selected) > 1:
         return run_shares([name for name, _ in selected], args.jobs,
                           [sys.executable, str(pathlib.Path(__file__).resolve()), "--jobs", "1"])
-    # Fixture repositories must not depend on the developer's Git configuration, such as commit signing or hooks.
+    # Fixture repositories must not depend on the developer's Git configuration, such as commit signing or hooks. No
+    # Git variable of a caller may name another repository either, because the fixtures would then write to that one.
+    for name in [name for name in os.environ if name.startswith("GIT_")]:
+        del os.environ[name]
     os.environ.update(GIT_CONFIG_GLOBAL=os.devnull, GIT_CONFIG_NOSYSTEM="1")
     failures = [failure for failure in (run_case(name, check) for name, check in selected) if failure]
     for failure in failures:
@@ -2862,6 +2865,32 @@ def an_optimized_run_is_refused_but_may_list(_root):
             flags, optimize, result.returncode, result.stdout, result.stderr)
         result = subprocess.run([*command, "--list", name], capture_output=True, text=True, timeout=60, env=env)
         assert (result.returncode, result.stdout, result.stderr) == (0, f"{name}\n", ""), (flags, optimize, result)
+
+
+@case
+def this_verifier_neither_writes_nor_reads_a_caller_s_git_state(root):
+    # A Git hook, for one, exports variables that name its repository, and Git prefers them to the directory that a
+    # fixture runs it in. The caller here is a repository of this case, with work that is staged and not committed.
+    caller = root / "caller"
+    caller.mkdir()
+    git = lambda *a: subprocess.run(["git", "-C", str(caller), *a], check=True, capture_output=True, text=True).stdout
+    git("init", "-q")
+    git("-c", "user.name=v", "-c", "user.email=v@v", "commit", "-q", "--allow-empty", "-m", "work")
+    (caller / "staged.txt").write_text("staged\n")
+    git("add", ".")
+    state = lambda: (git("rev-parse", "HEAD"), (caller / ".git" / "index").read_bytes(), git("status", "--porcelain"))
+    before = state()
+    # The home directory of this caller signs every commit with a program that fails, so a fixture that read it would too.
+    home = root / "home"
+    home.mkdir()
+    (home / ".gitconfig").write_text("[commit]\n\tgpgsign = true\n[gpg]\n\tprogram = /usr/bin/false\n")
+    variables = {"GIT_DIR": str(caller / ".git"), "GIT_WORK_TREE": str(caller),
+                 "GIT_INDEX_FILE": str(caller / ".git" / "index"), "HOME": str(home)}
+    for jobs, names in (("1", ["only_selects"]), ("2", ["only_selects", "every_judged_verdict_exits_zero"])):
+        result = subprocess.run([sys.executable, str(pathlib.Path(__file__).resolve()), "--jobs", jobs, *names],
+                                capture_output=True, text=True, timeout=60, env={**os.environ, **variables})
+        assert state() == before, f"a fixture wrote to the caller's repository with {jobs} jobs"
+        assert (result.returncode, result.stdout) == (0, f"{len(names)}/{len(names)} cases passed\n"), result.stdout + result.stderr
 
 
 @case
