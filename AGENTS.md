@@ -58,7 +58,8 @@ The user works with Claude Code and with Codex as the main harness. Every formal
 
 - Under Codex, the main agent starts the reviewer as a Codex subagent.
 - Under Claude Code, `.agents/tools/dispatch.py` runs the Codex CLI without its sandbox, on the user's Mac. The user accepted that on 2026-09-24.
-- The user decides the disposition of each Non-blocking finding, and of each Nit that is not fixed.
+- The main agent MAY fix a Non-blocking finding or a Nit without asking, if the fix stays inside the accepted boundary of the task. It reports each such fix.
+- The user decides every other disposition, such as a deferral or an acceptance without change.
 
 ## Safety
 

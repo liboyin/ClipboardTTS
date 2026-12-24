@@ -377,6 +377,7 @@ These choices do not need to be asked again. Validate exact implementation detai
 | D52 | A Speak Copied Text click over a clipboard without text shows a pop-up. A line in the menu would go unseen, because the click has already closed the menu. | T2 |
 | D53 | To tell a bad Gemini key from a rejected request, the app reads a bounded part of the error body of HTTP 400. It never shows the provider's text. | T4 |
 | D54 | The hardened runtime (T8) waits. It needs the user's own checks that the Keychain, audio and the Services item still work. | T8 |
+| D55 | The main agent may fix a Non-blocking finding or a Nit without asking, if the fix stays inside the accepted boundary of the task. It reports each such fix, and the user decides every other disposition. This replaces the stricter rule on findings that D47 kept. The rule on mutation evidence stays. | AGENTS.md |
 
 ### Constraints that remain in force
 
