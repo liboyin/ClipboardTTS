@@ -141,7 +141,7 @@ custom_rules:
     name: "Test Owned Audio Player"
     included: ".*/tests/.*\\.swift"
     excluded: ".*/tests/AudioPlayerOwner\\.swift"
-    regex: "\\bAudioPlayerManager\\s*(\\(|\\.\\s*init\\b)|:\\s*AudioPlayerManager\\s*[?!]?\\s*=\\s*\\.\\s*init\\b|\\.\\s*init\\s*\\(\\s*(sampleRate|scheduledBufferObserver|engineStarter|automaticPlaybackScheduler|renderedSampleTimeReader|progressTimerScheduler|audioDataProcessingObserver|audioStateObserver|notificationCenter|configurationChangeRecoveryScheduler|engineReleaseScheduler)\\s*:"
+    regex: "\\bAudioPlayerManager\\s*(\\(|\\.\\s*init\\b)|:\\s*AudioPlayerManager\\s*[?!]?\\s*=\\s*\\.\\s*init\\b|\\.\\s*init\\s*\\(\\s*(sampleRate|scheduledBufferObserver|engineStarter|automaticPlaybackScheduler|renderedSampleTimeReader|progressTimerScheduler|audioDataProcessingObserver|audioStateObserver|notificationCenter|configurationChangeRecoveryScheduler|outputDeviceMonitor|engineReleaseScheduler)\\s*:"
     excluded_match_kinds:
       - comment
       - doccomment

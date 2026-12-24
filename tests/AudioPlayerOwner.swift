@@ -18,8 +18,8 @@ import XCTest
 ///   scheduler; teardown invalidates every timer the player built either way.
 /// - The scheduled-buffer, processing and publication observers are forwarded while the owner is
 ///   open. Once it has closed, each call is counted in `ledger` and does nothing else.
-/// - Configuration changes are observed on a notification center of the owner's, unless the test
-///   supplies one, so no device change outside the test can queue a recovery.
+/// - Configuration changes are observed on a notification center of the owner's, and the output device
+///   not at all, unless the test supplies either. So no device change outside the test can queue a recovery.
 ///
 /// The owner holds the player weakly. Queued audio work retains the player strongly, so a player
 /// that has deallocated has nothing left queued to account for, and a test can still prove that a
@@ -213,7 +213,8 @@ struct OwnedAudioPlayer {
 extension XCTestCase {
     /// Builds a test-owned `AudioPlayerManager`; see `AudioPlayerOwner`. Each argument is the
     /// production initializer's, and an omitted scheduler, timer scheduler, rendered-position reader,
-    /// notification center or engine-release scheduler is the owner's rather than production's.
+    /// notification center, output-device monitor or engine-release scheduler is the owner's rather than
+    /// production's.
     func makeOwnedAudioPlayer(
         sampleRate: Double = AudioPlayerManager.defaultSampleRate,
         scheduledBufferObserver: @escaping (AVAudioPCMBuffer) -> Void = { _ in },
@@ -226,6 +227,7 @@ extension XCTestCase {
         notificationCenter: NotificationCenter? = nil,
         configurationChangeRecoveryScheduler: @escaping (@escaping @Sendable () -> Void) -> Void
             = AudioPlayerManager.mainQueueRecoveryScheduler,
+        outputDeviceMonitor: OutputDeviceMonitor? = nil,
         engineReleaseScheduler: ((TimeInterval, @escaping @Sendable () -> Void) -> Void)? = nil,
         file: StaticString = #filePath,
         line: UInt = #line
@@ -241,6 +243,7 @@ extension XCTestCase {
             audioStateObserver: audioStateObserver,
             notificationCenter: notificationCenter,
             configurationChangeRecoveryScheduler: configurationChangeRecoveryScheduler,
+            outputDeviceMonitor: outputDeviceMonitor,
             engineReleaseScheduler: engineReleaseScheduler,
             file: file,
             line: line
@@ -260,6 +263,7 @@ extension XCTestCase {
         notificationCenter: NotificationCenter? = nil,
         configurationChangeRecoveryScheduler: @escaping (@escaping @Sendable () -> Void) -> Void
             = AudioPlayerManager.mainQueueRecoveryScheduler,
+        outputDeviceMonitor: OutputDeviceMonitor? = nil,
         engineReleaseScheduler: ((TimeInterval, @escaping @Sendable () -> Void) -> Void)? = nil,
         file: StaticString = #filePath,
         line: UInt = #line
@@ -280,6 +284,7 @@ extension XCTestCase {
             audioStateObserver: owner.publicationObserver(forwardingTo: audioStateObserver),
             notificationCenter: notificationCenter ?? NotificationCenter(),
             configurationChangeRecoveryScheduler: configurationChangeRecoveryScheduler,
+            outputDeviceMonitor: outputDeviceMonitor ?? .unobserved,
             // Dropped unless a test drives it: a release run on a real delay would outlive the test.
             engineReleaseScheduler: engineReleaseScheduler ?? { _, _ in }
         )
@@ -289,4 +294,9 @@ extension XCTestCase {
         }
         return OwnedAudioPlayer(player: player, owner: owner)
     }
+}
+
+extension OutputDeviceMonitor {
+    /// Knows no device and reports nothing, for tests that a real change of the output must not reach.
+    static let unobserved = OutputDeviceMonitor(currentDevice: { _ in nil }, observe: { _, _ in {} })
 }

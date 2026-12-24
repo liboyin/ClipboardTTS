@@ -26,8 +26,42 @@ struct ConfigurationChangePlayerContext {
     let processedPacket: ArmedPacketSignal
     /// The recoveries a held-recovery player has scheduled, or nil when recovery hops as in production.
     let heldRecoveries: HeldRecoveryScheduler?
+    /// The device that the player's engine seems to play through, which a test moves.
+    let outputDevice: FakeOutputDevice
     /// The idle-engine releases the player has scheduled; none runs until the test runs it.
     let heldEngineReleases: ManualAutomaticPlaybackScheduler
+}
+
+/// The output device of a player's engine as a test states it, with the reports that the output unit makes.
+///
+/// A real unit reports from a thread of Core Audio. Here the test's thread reports, and the player still
+/// has to hand the report to the main queue before it acts.
+final class FakeOutputDevice: Sendable {
+    private let device = LockedValue<AudioDeviceID>(1)
+    private let handler = LockedValue<(@Sendable () -> Void)?>(nil)
+
+    var monitor: OutputDeviceMonitor {
+        OutputDeviceMonitor(
+            currentDevice: { [device] _ in device.value },
+            observe: { [handler] _, report in
+                handler.withValue { $0 = report }
+                return { handler.withValue { $0 = nil } }
+            }
+        )
+    }
+
+    var isObserved: Bool {
+        handler.value != nil
+    }
+
+    /// Moves the output unit to `newDevice` without a report, as a start of the engine does before its echo.
+    func move(to newDevice: AudioDeviceID) {
+        device.withValue { $0 = newDevice }
+    }
+
+    func report() {
+        handler.value?()
+    }
 }
 
 /// Keeps each configuration change's recovery instead of queuing it, so a test decides when it runs.
@@ -101,6 +135,7 @@ extension XCTestCase {
         let processedPacket = ArmedPacketSignal()
         let heldRecoveries = holdingRecoveries ? HeldRecoveryScheduler() : nil
         let heldEngineReleases = ManualAutomaticPlaybackScheduler()
+        let outputDevice = FakeOutputDevice()
         let player = makeOwnedAudioPlayer(
             scheduledBufferObserver: scheduledBuffers.record,
             engineStarter: { engine in
@@ -115,6 +150,7 @@ extension XCTestCase {
             notificationCenter: center,
             configurationChangeRecoveryScheduler: heldRecoveries.map { held in held.schedule }
                 ?? AudioPlayerManager.mainQueueRecoveryScheduler,
+            outputDeviceMonitor: outputDevice.monitor,
             engineReleaseScheduler: heldEngineReleases.schedule
         )
         return ConfigurationChangePlayerContext(
@@ -129,6 +165,7 @@ extension XCTestCase {
             stateUpdates: stateUpdates,
             processedPacket: processedPacket,
             heldRecoveries: heldRecoveries,
+            outputDevice: outputDevice,
             heldEngineReleases: heldEngineReleases
         )
     }

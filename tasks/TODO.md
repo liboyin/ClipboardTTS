@@ -16,7 +16,6 @@ Until 2026-11-16, one plan file held all of this content. Its other parts moved 
 
 No Blocking finding of a review is open, and no Nit is open. No open task is bounded for implementation.
 
-- T24 (speech moves to another output) breaks an accepted decision (D10) in the released app. Do it first.
 - T8 comes from the [2026-11-17 review](../project-reviews.md#full-project-review--2026-11-17). The user deferred T8 (D54).
 
 ## Shared constraints
@@ -29,11 +28,10 @@ No Blocking finding of a review is open, and no Nit is open. No open task is bou
 **Manual checks.**
 
 - The user runs the [manual smoke checks](../README.md#manual-smoke-checks) of the symbols that the coverage gate excludes (D17). No agent has performed them.
-- A change of the recovery from an output change needs the user's check with real devices. The first such check, on 2026-12-25, found T24.
+- A change of the recovery from an output change needs the user's check with real devices before a release ([README](../README.md#manual-smoke-checks)). The first such check, on 2026-12-25, found T24.
 
 ## Open tasks
 
-- [T24](open/T24.md) — High. Speech goes on at a new audio output when both devices have the same format.
 - [T8](open/T8.md) — Non-blocking proposal, deferred by the user. The packaged app is signed without the hardened runtime.
 
 ## Deferred findings

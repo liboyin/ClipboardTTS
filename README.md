@@ -68,6 +68,7 @@ Each symbol the coverage gate excludes carries an end-to-end check to run by han
 
 - **Menu alert** (`AppKitMenuAlertPresenter`): Copy an image and click **Speak Copied Text**, and confirm that the app comes to the front with an alert that the clipboard holds no text. With OpenAI selected, copy more than 4,096 characters and speak them from the menu, and confirm that the alert names the limit and the length of the text. The menu is the only path that presents these alerts.
 - **About panel** (`StandardAboutPanelPresenter`): Open Settings and click **About Clipboard TTS** in the sidebar footer, and confirm the panel shows the application's name, its version, and in brackets the commit that `scripts/package.sh` printed.
+- **Audio output** (no excluded symbol, but no test switches real devices): Start a long passage. Plug in headphones while it speaks, and confirm that speech pauses and that Play continues from the same place. Press Play, unplug them while it speaks, and confirm that nothing more is read on the speakers. Run this check before a release that changes the audio code.
 - **Pasteboard** (`GeneralPasteboardReader`): Copy a short text, open the menu and click **Speak Copied Text**, and confirm that the app speaks that text.
 - **Keychain** (`KeychainSecretStore`): Save an API key in Settings, quit, relaunch and confirm the key is still there, then clear that field, quit, relaunch and confirm it is gone — clearing a key is what reaches `deleteSecret`, which is excluded alongside the read and the write.
 

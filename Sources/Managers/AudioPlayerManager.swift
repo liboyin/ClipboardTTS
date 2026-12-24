@@ -117,6 +117,11 @@ final class AudioPlayerManager: ObservableObject, @unchecked Sendable {
     /// Runs a counted configuration change's recovery on the main queue, where production hops.
     private let configurationChangeRecoveryScheduler: (@escaping @Sendable () -> Void) -> Void
     private var configurationChangeObserver: NSObjectProtocol?
+    private let outputDeviceMonitor: OutputDeviceMonitor
+    private var endOutputDeviceObservation: () -> Void = {}
+    /// The device that the running engine plays through as far as the user has agreed to it: the one it
+    /// started on, or the one whose recovery paused the speech. Main-thread confined.
+    private var acceptedOutputDevice: AudioDeviceID?
     /// Configuration changes received on the posting thread whose main-queue recovery has not yet run.
     ///
     /// It is a count, not a flag. A second change can be counted before its recovery is queued, so the
@@ -129,8 +134,9 @@ final class AudioPlayerManager: ObservableObject, @unchecked Sendable {
     /// driving those ticks runs. The processing observer runs after the audio queue handles a
     /// packet or a terminal event, and the state observer runs after publication. The notification
     /// center is where this engine's configuration changes are observed, and the recovery scheduler
-    /// must run each change's recovery later on the main queue, never on the posting thread. The release
-    /// scheduler defers the check that stops an idle engine.
+    /// must run each change's recovery later on the main queue, never on the posting thread. The output
+    /// device monitor covers the changes that the engine posts nothing for. The release scheduler defers the
+    /// check that stops an idle engine.
     init(sampleRate: Double = AudioPlayerManager.defaultSampleRate,
          scheduledBufferObserver: @escaping (AVAudioPCMBuffer) -> Void = { _ in },
          engineStarter: @escaping (AVAudioEngine) throws -> Void = { try $0.start() },
@@ -153,6 +159,7 @@ final class AudioPlayerManager: ObservableObject, @unchecked Sendable {
          notificationCenter: NotificationCenter = .default,
          configurationChangeRecoveryScheduler: @escaping (@escaping @Sendable () -> Void) -> Void
              = AudioPlayerManager.mainQueueRecoveryScheduler,
+         outputDeviceMonitor: OutputDeviceMonitor = .outputUnit,
          engineReleaseScheduler: @escaping (TimeInterval, @escaping @Sendable () -> Void) -> Void = { delay, action in
              DispatchQueue.main.asyncAfter(deadline: .now() + delay, execute: action)
          }) {
@@ -164,11 +171,13 @@ final class AudioPlayerManager: ObservableObject, @unchecked Sendable {
         self.audioObservers = (processed: audioDataProcessingObserver, statePublished: audioStateObserver)
         self.notificationCenter = notificationCenter
         self.configurationChangeRecoveryScheduler = configurationChangeRecoveryScheduler
+        self.outputDeviceMonitor = outputDeviceMonitor
         self.engineReleaseScheduler = engineReleaseScheduler
         let hasValidInitialSampleRate = Self.isSupportedSampleRate(sampleRate)
         let initialSampleRate = hasValidInitialSampleRate ? sampleRate : Self.defaultSampleRate
         setupEngine(sampleRate: initialSampleRate)
         observeEngineConfigurationChanges()
+        observeOutputDevice()
         if !hasValidInitialSampleRate {
             hasValidSampleRateInput = false
             hasValidSampleRateConfiguration = false
@@ -179,6 +188,7 @@ final class AudioPlayerManager: ObservableObject, @unchecked Sendable {
         if let configurationChangeObserver {
             notificationCenter.removeObserver(configurationChangeObserver)
         }
+        endOutputDeviceObservation()
     }
     /// Attaches the graph's nodes once, at creation, and connects them for the initial rate. The
     /// engine is started only when that left a usable format.
@@ -682,6 +692,8 @@ extension AudioPlayerManager {
         guard !engine.isRunning else { return true }
         do {
             try engineStarter(engine)
+            // The engine starts on the output that the user has chosen by now, so that one is no change.
+            acceptedOutputDevice = outputDeviceMonitor.currentDevice(engine)
             return true
         } catch {
             return false
@@ -745,8 +757,9 @@ extension AudioPlayerManager {
     }
 }
 
-/// Recovery from `AVAudioEngineConfigurationChange`: the output hardware changed, so the engine
-/// stopped itself and nothing the menu shows about playback is true any more.
+/// Recovery from a change of the output hardware. Either the engine stopped itself and posted
+/// `AVAudioEngineConfigurationChange`, so nothing the menu shows about playback is true any more. Or its
+/// output unit moved to another device of the same format, and speech goes on where nobody asked for it.
 extension AudioPlayerManager {
     /// Observes configuration changes of this manager's own engine, and removes the observer with it.
     ///
@@ -798,6 +811,34 @@ extension AudioPlayerManager {
         suspendPlayback(resumableAfterUnderrun: false)
         guard startEngineIfStopped() else { return }
         seek(to: position)
+    }
+
+    /// Observes the moves of the engine's output unit, which can happen under a running engine.
+    ///
+    /// Each report is counted and handed to the main queue like a configuration change, for the same reasons.
+    fileprivate func observeOutputDevice() {
+        endOutputDeviceObservation = outputDeviceMonitor.observe(engine) { [weak self] in
+            guard let self else { return }
+            self.pendingConfigurationChanges.withLock { $0 += 1 }
+            self.configurationChangeRecoveryScheduler {
+                self.recoverFromOutputDeviceReport()
+            }
+        }
+    }
+
+    /// Recovers as from a configuration change if the running engine really plays through another device.
+    ///
+    /// A stopped engine needs nothing here: it plays nothing, its next start accepts the device it then has,
+    /// and an engine that a change of format stopped has a notification of its own on the way. A report of the
+    /// accepted device is a repeated one, or the echo of a start.
+    private func recoverFromOutputDeviceReport() {
+        let device = outputDeviceMonitor.currentDevice(engine)
+        guard engine.isRunning, device != acceptedOutputDevice else {
+            pendingConfigurationChanges.withLock { $0 -= 1 }
+            return
+        }
+        acceptedOutputDevice = device
+        recoverFromEngineConfigurationChange()
     }
 
     /// Whether a configuration change has been received and its recovery has not yet run.
