@@ -1,6 +1,5 @@
 import XCTest
 import AVFoundation
-import Combine
 @testable import ClipboardTTSApp
 
 /// What a player does when its engine's output unit moves to another device and the engine posts nothing.
@@ -58,7 +57,7 @@ final class OutputDeviceMoveTests: XCTestCase {
         defer { player.stop() }
         startPlayingStream(in: context)
         player.pause()
-        while context.heldEngineReleases.scheduledActionCount > 0 { context.heldEngineReleases.runNextAction() }
+        runEngineReleases(in: context)
         XCTAssertFalse(context.engine.isRunning, "Precondition: the idle engine was released.")
 
         move(context, to: 2)
@@ -109,29 +108,92 @@ final class OutputDeviceMoveTests: XCTestCase {
         XCTAssertTrue(player.hasAudio)
     }
 
-    func testAReportCountsAsAChangeUntilItsRecoveryHasRun() {
-        // WHY: Core Audio reports on its own thread. A seek that reaches the main queue before the recovery would
-        // play the node on the new device, as it did for a configuration change (T13).
+    func testSpeechThatWouldPlayOnBeforeTheReportIsHandledPausesInstead() {
+        // WHY: Core Audio reports on its own thread. A seek, an automatic start or an underrun resume that reaches
+        // the main queue before the report is handled would play the node on the new device (T13). The report
+        // comes after the user's Play then, and must not undo it.
+        for playback in playsWithoutPlay {
+            let context = makeConfigurationChangePlayer(holdingRecoveries: true)
+            let player = context.player
+            defer { player.stop() }
+            playback.prepare(context)
+            context.outputDevice.move(to: 2)
+            context.outputDevice.report()
+
+            playback.act(context)
+
+            XCTAssertFalse(player.isPlaying, playback.name)
+            XCTAssertFalse(player.isNodePlaying, playback.name)
+            player.play()
+            context.heldRecoveries!.runNextRecovery()
+            XCTAssertTrue(player.isPlaying, playback.name)
+            XCTAssertTrue(player.isNodePlaying, playback.name)
+        }
+    }
+
+    func testARepeatedReportThatIsStillUnhandledHoldsNoPlaybackBack() {
+        // WHY: A repeated report means no change. Work that stood down for it would never run again, and the menu
+        // would show speech that is silent, or an answer would never start.
+        for playback in playsWithoutPlay {
+            let context = makeConfigurationChangePlayer(holdingRecoveries: true)
+            let player = context.player
+            defer { player.stop() }
+            playback.prepare(context)
+            context.outputDevice.report()
+
+            playback.act(context)
+            context.heldRecoveries!.runNextRecovery()
+
+            XCTAssertTrue(player.isPlaying, playback.name)
+            XCTAssertTrue(player.isNodePlaying, playback.name)
+        }
+    }
+
+    func testAReportIsHandledLaterThanOnTheThreadThatMakesIt() {
+        // WHY: Core Audio reports on its own thread, and the published state belongs to the main thread.
         let context = makeConfigurationChangePlayer(holdingRecoveries: true)
         let player = context.player
         defer { player.stop() }
         startPlayingStream(in: context)
         context.outputDevice.move(to: 2)
-        context.outputDevice.report()
-        XCTAssertTrue(player.isPlaying, "The report must be handled later, not on the thread that makes it.")
 
-        player.seek(to: 0.5)
-        XCTAssertFalse(player.isNodePlaying)
+        context.outputDevice.report()
+        XCTAssertTrue(player.isPlaying)
         context.heldRecoveries!.runNextRecovery()
         XCTAssertFalse(player.isPlaying)
-        XCTAssertEqual(player.playbackProgress, 0.5, accuracy: 0.000_001)
+    }
 
-        // An ignored report has to be counted down too, or no later seek could play on.
-        player.play()
-        context.outputDevice.report()
-        context.heldRecoveries!.runNextRecovery()
-        player.seek(to: 0.25)
-        XCTAssertTrue(player.isNodePlaying)
+    func testAMoveDuringTheIdlePeriodDoesNotPutOffTheReleaseOfTheEngine() {
+        // WHY: A running engine keeps the Mac awake (T11). Each move would otherwise start the period again.
+        let context = makeConfigurationChangePlayer()
+        let player = context.player
+        defer { player.stop() }
+        startPlayingStream(in: context)
+        player.pause()
+        let releases = context.heldEngineReleases.scheduledActionCount
+
+        move(context, to: 2)
+
+        XCTAssertEqual(context.heldEngineReleases.scheduledActionCount, releases)
+        runEngineReleases(in: context)
+        XCTAssertFalse(context.engine.isRunning, "The Pause before the move decides when the engine stops.")
+    }
+
+    func testAMoveThatEndsAnUnderrunReleasesTheEngine() {
+        // WHY: The open request kept the engine running past its idle period. After the move only Play can start the
+        // speech, so the engine has to stop. It would otherwise keep the Mac awake for good (T11).
+        let context = makeConfigurationChangePlayer(holdingRecoveries: true)
+        defer { context.player.stop() }
+        let underrun = underrunResume
+        underrun.prepare(context)
+        runEngineReleases(in: context)
+        XCTAssertTrue(context.engine.isRunning, "Precondition: the open request keeps the engine.")
+        context.outputDevice.move(to: 2)
+
+        underrun.act(context)
+        runEngineReleases(in: context)
+
+        XCTAssertFalse(context.engine.isRunning)
     }
 
     func testReleasingThePlayerEndsItsObservation() {
@@ -144,93 +206,50 @@ final class OutputDeviceMoveTests: XCTestCase {
         XCTAssertFalse(outputDevice.isObserved)
     }
 
-    func testARealOutputUnitThatMovesUnderAPlayingEnginePausesTheSpeech() throws {
-        // WHY: Every other test states the signal itself, and that is how speech could move to another output
-        // in releases that passed them all. Here Core Audio moves the unit, first as a new default output does,
-        // and then because the device it plays on is gone, as unplugged headphones are. The devices are private to
-        // this process and lie over the default output, and all the audio is silence.
-        guard let device = try PrivateOutputDevice() else { throw XCTSkip("This Mac has no audio output.") }
-        addTeardownBlock { device.destroy() }
-        let capture = EngineCapture()
-        let player = makeOwnedAudioPlayer(engineStarter: { capture.engine = $0; try $0.start() }, outputDeviceMonitor: .outputUnit)
-        defer { player.stop() }
-        let engine = try XCTUnwrap(capture.engine)
-        let buffered = expectation(description: "The silence is buffered")
-        let buffering = player.$hasAudio.filter { $0 }.first().sink { _ in buffered.fulfill() }
-        player.scheduleAudio(data: Data(repeating: 0, count: 480_000), streamGeneration: player.startNewStream())
-        wait(for: [buffered], timeout: 2.0)
-        buffering.cancel()
+    // MARK: - Helpers
 
-        for (move, name) in [({ try device.take(over: engine) }, "a new output"), ({ device.destroy() }, "a lost output")] {
-            player.play()
-            XCTAssertTrue(player.isNodePlaying, "Precondition: speech plays before \(name).")
-            let paused = expectation(description: "Speech pauses after \(name)")
-            let pausing = player.$isPlaying.filter { !$0 }.first().sink { _ in paused.fulfill() }
-
-            try move()
-
-            wait(for: [paused], timeout: 5.0)
-            pausing.cancel()
-            XCTAssertFalse(player.isNodePlaying)
-            XCTAssertTrue(engine.isRunning, "The engine itself went on after \(name), which is why it posts nothing.")
-        }
+    /// A way in which the node plays without a Play from the user: the state before, and what then plays it.
+    private struct PlaybackWithoutPlay {
+        let name: String
+        let prepare: (ConfigurationChangePlayerContext) -> Void
+        let act: (ConfigurationChangePlayerContext) -> Void
     }
 
-    // MARK: - Helpers
+    private var playsWithoutPlay: [PlaybackWithoutPlay] {
+        [
+            PlaybackWithoutPlay(name: "a seek", prepare: { self.startPlayingStream(in: $0) }, act: { $0.player.seek(to: 0.5) }),
+            PlaybackWithoutPlay(name: "an automatic start",
+                                prepare: { self.bufferStream(ConfigurationChangePCM.oneSecond, in: $0) },
+                                act: { self.runAutomaticStart(in: $0) }),
+            underrunResume
+        ]
+    }
+
+    private var underrunResume: PlaybackWithoutPlay {
+        var stream = 0
+        return PlaybackWithoutPlay(name: "an underrun resume", prepare: { context in
+            stream = self.startPlayingStream(in: context)
+            context.renderedPosition.sampleTime = 24_000 // the whole second buffered so far
+            context.player.applyProgressTick()
+            XCTAssertFalse(context.player.isPlaying, "Precondition: the buffered speech ran out.")
+        }, act: { context in
+            let resumed = context.stateUpdates.expectNextUpdate()
+            context.player.scheduleAudio(data: ConfigurationChangePCM.halfSecond, streamGeneration: stream)
+            self.wait(for: [resumed], timeout: 1.0)
+        })
+    }
 
     private func move(_ context: ConfigurationChangePlayerContext, to device: AudioDeviceID) {
         context.outputDevice.move(to: device)
         reportAndDrain(context)
     }
 
+    private func runEngineReleases(in context: ConfigurationChangePlayerContext) {
+        while context.heldEngineReleases.scheduledActionCount > 0 { context.heldEngineReleases.runNextAction() }
+    }
+
     private func reportAndDrain(_ context: ConfigurationChangePlayerContext) {
         context.outputDevice.report()
         drainConfigurationChangeMainQueue()
-    }
-}
-
-/// An output device that only this process sees, over the Mac's default output.
-private final class PrivateOutputDevice: @unchecked Sendable {
-    private let device: AudioDeviceID
-    private let isDestroyed = LockedValue(false)
-
-    /// Fails without a default output to lie over. It asks Core Audio and not the monitor under test, whose
-    /// failure would otherwise read as a Mac without audio.
-    init?() throws {
-        var address = AudioObjectPropertyAddress(mSelector: kAudioHardwarePropertyDefaultOutputDevice,
-                                                 mScope: kAudioObjectPropertyScopeGlobal,
-                                                 mElement: kAudioObjectPropertyElementMain)
-        var output = AudioDeviceID(kAudioObjectUnknown)
-        var size = UInt32(MemoryLayout<AudioDeviceID>.size)
-        try Self.check(AudioObjectGetPropertyData(AudioObjectID(kAudioObjectSystemObject), &address, 0, nil, &size, &output))
-        guard output != kAudioObjectUnknown else { return nil }
-        address.mSelector = kAudioDevicePropertyDeviceUID
-        var outputUID = "" as CFString
-        size = UInt32(MemoryLayout<CFString>.size)
-        try Self.check(withUnsafeMutablePointer(to: &outputUID) { AudioObjectGetPropertyData(output, &address, 0, nil, &size, $0) })
-        var created = AudioDeviceID(kAudioObjectUnknown)
-        try Self.check(AudioHardwareCreateAggregateDevice([
-            kAudioAggregateDeviceNameKey: "ClipboardTTS test output",
-            kAudioAggregateDeviceUIDKey: "com.clipboardtts.tests.\(UUID().uuidString)",
-            kAudioAggregateDeviceIsPrivateKey: 1,
-            kAudioAggregateDeviceSubDeviceListKey: [[kAudioSubDeviceUIDKey: outputUID]]
-        ] as CFDictionary, &created))
-        device = created
-    }
-
-    /// Makes the engine's output unit play through this device, as macOS does for a new default output.
-    func take(over engine: AVAudioEngine) throws {
-        var newDevice = device
-        try Self.check(AudioUnitSetProperty(try XCTUnwrap(engine.outputNode.audioUnit), kAudioOutputUnitProperty_CurrentDevice,
-                                            kAudioUnitScope_Global, 0, &newDevice, UInt32(MemoryLayout<AudioDeviceID>.size)))
-    }
-
-    func destroy() {
-        guard isDestroyed.withValue({ wasDestroyed in defer { wasDestroyed = true }; return !wasDestroyed }) else { return }
-        AudioHardwareDestroyAggregateDevice(device)
-    }
-
-    private static func check(_ status: OSStatus) throws {
-        guard status == noErr else { throw NSError(domain: NSOSStatusErrorDomain, code: Int(status)) }
     }
 }

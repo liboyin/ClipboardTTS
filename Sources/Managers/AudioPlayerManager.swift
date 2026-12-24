@@ -404,6 +404,7 @@ final class AudioPlayerManager: ObservableObject, @unchecked Sendable {
     /// Playback goes on from there only while `canPlayNode` holds. Otherwise the output changed under the
     /// stream, and the recovery on its way pauses it at the position chosen here.
     func seek(to progress: Double) {
+        pauseIfOutputMoved()
         let wasPlaying = isPlaying
         let requestedProgress = progress.isFinite ? progress : 0.0
         var clampedProgress = 0.0
@@ -651,6 +652,9 @@ extension AudioPlayerManager {
     /// It does not resume unless `canPlayNode` holds. The recovery of a configuration change releases the
     /// suspension itself.
     private func resumeAfterUnderrun() {
+        // The PCM that asks for this has already ended the suspension, so only Play can start the speech from
+        // here. The pause schedules the release of the engine, which the suspension kept running.
+        guard !pauseIfOutputMoved() else { return pause() }
         guard canPlayNode else { return }
         playerNode.play()
         isPlaying = true
@@ -747,7 +751,7 @@ extension AudioPlayerManager {
     ///
     /// An underrun can only while its request is open. A stream stopped in any other way cannot. One
     /// that has not played yet can while its request is open or its automatic start is pending.
-    private var canStartWithoutPlay: Bool {
+    fileprivate var canStartWithoutPlay: Bool {
         bufferQueue.sync {
             let isOpen = openStreamGeneration == scheduleGeneration
             if underrunSuspendedGeneration == scheduleGeneration { return isOpen }
@@ -788,6 +792,7 @@ extension AudioPlayerManager {
             guard let self else { return }
             self.pendingConfigurationChanges.withLock { $0 += 1 }
             self.configurationChangeRecoveryScheduler {
+                defer { self.pendingConfigurationChanges.withLock { $0 -= 1 } }
                 self.recoverFromEngineConfigurationChange()
             }
         }
@@ -806,7 +811,6 @@ extension AudioPlayerManager {
     /// makes Play render from the position the menu shows. If the restart fails, its error is
     /// published and `play()` restarts and re-anchors instead.
     fileprivate func recoverFromEngineConfigurationChange() {
-        defer { pendingConfigurationChanges.withLock { $0 -= 1 } }
         let position = playbackProgress
         suspendPlayback(resumableAfterUnderrun: false)
         guard startEngineIfStopped() else { return }
@@ -815,30 +819,34 @@ extension AudioPlayerManager {
 
     /// Observes the moves of the engine's output unit, which can happen under a running engine.
     ///
-    /// Each report is counted and handed to the main queue like a configuration change, for the same reasons.
+    /// A report is only handed to the main queue, and never counted like a configuration change. It may be a
+    /// repeated one, and work that stood down for it would be lost. Whatever plays the node without a Play from
+    /// the user therefore calls `pauseIfOutputMoved` itself, and does not wait for the report.
     fileprivate func observeOutputDevice() {
         endOutputDeviceObservation = outputDeviceMonitor.observe(engine) { [weak self] in
             guard let self else { return }
-            self.pendingConfigurationChanges.withLock { $0 += 1 }
             self.configurationChangeRecoveryScheduler {
-                self.recoverFromOutputDeviceReport()
+                self.pauseIfOutputMoved()
             }
         }
     }
 
-    /// Recovers as from a configuration change if the running engine really plays through another device.
+    /// Recovers as from a configuration change if the engine plays through another device than the
+    /// accepted one, and answers whether it does. Main-thread confined, and never called on `bufferQueue`.
     ///
-    /// A stopped engine needs nothing here: it plays nothing, its next start accepts the device it then has,
-    /// and an engine that a change of format stopped has a notification of its own on the way. A report of the
-    /// accepted device is a repeated one, or the echo of a start.
-    private func recoverFromOutputDeviceReport() {
+    /// A report of the accepted device is a repeated one, or the echo of a start.
+    ///
+    /// A move under speech that only Play can start is accepted and changes nothing else. The recovery would
+    /// start an idle engine, or put off its release, and a running engine keeps the Mac awake.
+    @discardableResult
+    fileprivate func pauseIfOutputMoved() -> Bool {
         let device = outputDeviceMonitor.currentDevice(engine)
-        guard engine.isRunning, device != acceptedOutputDevice else {
-            pendingConfigurationChanges.withLock { $0 -= 1 }
-            return
-        }
+        guard device != acceptedOutputDevice else { return false }
         acceptedOutputDevice = device
-        recoverFromEngineConfigurationChange()
+        if isPlaying || canStartWithoutPlay {
+            recoverFromEngineConfigurationChange()
+        }
+        return true
     }
 
     /// Whether a configuration change has been received and its recovery has not yet run.
@@ -849,6 +857,8 @@ extension AudioPlayerManager {
 
 private extension AudioPlayerManager {
     func startAutomaticPlayback(streamGeneration: Int) {
+        // The pause revokes the automatic start of the current stream, so the check below refuses it.
+        pauseIfOutputMoved()
         let result = bufferQueue.sync { () -> (started: Bool, engineStartFailed: Bool) in
             guard scheduleGeneration == streamGeneration,
                   automaticPlaybackSuppressedGeneration != streamGeneration,
