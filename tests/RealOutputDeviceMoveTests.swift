@@ -53,12 +53,18 @@ final class RealOutputDeviceMoveTests: XCTestCase {
 
     // MARK: - Helpers
 
+    /// A wait for the player to render a number of samples of the buffered speech.
+    private struct SpeechWait: Sendable {
+        var missingSampleCount: Int
+        let rendered: XCTestExpectation
+    }
+
     private struct RealOutput {
         let player: AudioPlayerManager
         let engine: AVAudioEngine
         let device: PrivateOutputDevice
-        /// Called with the count of samples of the buffered speech in each buffer that the player renders.
-        let speechRendered: LockedValue<((Int) -> Void)?>
+        /// Counted down by each buffer that the player renders.
+        let speechWait: LockedValue<SpeechWait?>
         /// Fulfilled when the player has next handled a report of the unit.
         let reportHandled: LockedValue<XCTestExpectation?>
     }
@@ -84,12 +90,15 @@ final class RealOutputDeviceMoveTests: XCTestCase {
         )
         let engine = try XCTUnwrap(capture.engine)
         engine.mainMixerNode.outputVolume = 0
-        let speechRendered = LockedValue<((Int) -> Void)?>(nil)
+        let speechWait = LockedValue<SpeechWait?>(nil)
         let node = try XCTUnwrap(engine.attachedNodes.first { $0 is AVAudioPlayerNode })
         node.installTap(onBus: 0, bufferSize: 1_024, format: nil) { buffer, _ in
             let samples = UnsafeBufferPointer(start: buffer.floatChannelData?[0], count: Int(buffer.frameLength))
             let speechSampleCount = samples.count { $0 != 0 }
-            speechRendered.withValue { $0?(speechSampleCount) }
+            speechWait.withValue { wait in
+                wait?.missingSampleCount -= speechSampleCount
+                if let wait, wait.missingSampleCount <= 0 { wait.rendered.fulfill() }
+            }
         }
         let buffered = expectation(description: "The speech is buffered")
         let buffering = player.$hasAudio.filter { $0 }.first().sink { _ in buffered.fulfill() }
@@ -97,7 +106,7 @@ final class RealOutputDeviceMoveTests: XCTestCase {
         player.scheduleAudio(data: speech, streamGeneration: player.startNewStream())
         wait(for: [buffered], timeout: 2.0)
         buffering.cancel()
-        return RealOutput(player: player, engine: engine, device: device, speechRendered: speechRendered, reportHandled: reportHandled)
+        return RealOutput(player: player, engine: engine, device: device, speechWait: speechWait, reportHandled: reportHandled)
     }
 
     /// Presses Play and waits for 0.3 seconds of speech. The first buffer of the tap can still hold about 0.1 seconds
@@ -105,16 +114,10 @@ final class RealOutputDeviceMoveTests: XCTestCase {
     private func playAndWaitForTheBufferedSpeech(on output: RealOutput, _ description: String) {
         let rendered = expectation(description: description)
         rendered.assertForOverFulfill = false
-        var missingSampleCount = 7_200
-        output.speechRendered.withValue {
-            $0 = { count in
-                missingSampleCount -= count
-                if missingSampleCount <= 0 { rendered.fulfill() }
-            }
-        }
+        output.speechWait.withValue { $0 = SpeechWait(missingSampleCount: 7_200, rendered: rendered) }
         output.player.play()
         wait(for: [rendered], timeout: 5.0)
-        output.speechRendered.withValue { $0 = nil }
+        output.speechWait.withValue { $0 = nil }
     }
 }
 
