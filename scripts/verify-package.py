@@ -139,7 +139,9 @@ def a_checkout_with_changes_is_named_as_modified(root, plain, _instrumented):
         (root / change).mkdir()
         case = Case(root / change, plain, commit="{head}-modified")
         (case.root / "Sources").mkdir()
-        with open(case.root / ("Sources/Extra.swift" if change in ("untracked", "ignored") else "project.yml"), "a") as file:
+        # The untracked file lies outside Sources, where only Git's status can find it, and the ignored one inside.
+        changed = {"untracked": "notes.txt", "ignored": "Sources/Extra.swift"}.get(change, "project.yml")
+        with open(case.root / changed, "a") as file:
             file.write("# changed\n")
         if change == "staged":
             git(case.root, "add", "project.yml")
