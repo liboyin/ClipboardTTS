@@ -212,8 +212,8 @@ struct OwnedAudioPlayer {
 
 extension XCTestCase {
     /// Builds a test-owned `AudioPlayerManager`; see `AudioPlayerOwner`. Each argument is the
-    /// production initializer's, and an omitted scheduler, timer scheduler, rendered-position reader
-    /// or notification center is the owner's rather than production's.
+    /// production initializer's, and an omitted scheduler, timer scheduler, rendered-position reader,
+    /// notification center or engine-release scheduler is the owner's rather than production's.
     func makeOwnedAudioPlayer(
         sampleRate: Double = AudioPlayerManager.defaultSampleRate,
         scheduledBufferObserver: @escaping (AVAudioPCMBuffer) -> Void = { _ in },
@@ -226,6 +226,7 @@ extension XCTestCase {
         notificationCenter: NotificationCenter? = nil,
         configurationChangeRecoveryScheduler: @escaping (@escaping @Sendable () -> Void) -> Void
             = AudioPlayerManager.mainQueueRecoveryScheduler,
+        engineReleaseScheduler: ((TimeInterval, @escaping @Sendable () -> Void) -> Void)? = nil,
         file: StaticString = #filePath,
         line: UInt = #line
     ) -> AudioPlayerManager {
@@ -240,6 +241,7 @@ extension XCTestCase {
             audioStateObserver: audioStateObserver,
             notificationCenter: notificationCenter,
             configurationChangeRecoveryScheduler: configurationChangeRecoveryScheduler,
+            engineReleaseScheduler: engineReleaseScheduler,
             file: file,
             line: line
         ).player
@@ -258,6 +260,7 @@ extension XCTestCase {
         notificationCenter: NotificationCenter? = nil,
         configurationChangeRecoveryScheduler: @escaping (@escaping @Sendable () -> Void) -> Void
             = AudioPlayerManager.mainQueueRecoveryScheduler,
+        engineReleaseScheduler: ((TimeInterval, @escaping @Sendable () -> Void) -> Void)? = nil,
         file: StaticString = #filePath,
         line: UInt = #line
     ) -> OwnedAudioPlayer {
@@ -276,7 +279,9 @@ extension XCTestCase {
             audioDataProcessingObserver: owner.processingObserver(forwardingTo: audioDataProcessingObserver),
             audioStateObserver: owner.publicationObserver(forwardingTo: audioStateObserver),
             notificationCenter: notificationCenter ?? NotificationCenter(),
-            configurationChangeRecoveryScheduler: configurationChangeRecoveryScheduler
+            configurationChangeRecoveryScheduler: configurationChangeRecoveryScheduler,
+            // Dropped unless a test drives it: a release run on a real delay would outlive the test.
+            engineReleaseScheduler: engineReleaseScheduler ?? { _, _ in }
         )
         owner.adopt(player)
         addTeardownBlock {

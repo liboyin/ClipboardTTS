@@ -19,7 +19,7 @@ No Blocking finding is open, and no Nit is open. No open task is bounded for imp
 - NB51 (silent realtime responses) waits for the user's decision on its evidence. More live trials need the user's authorization.
 - S10 (verifier size) is a proposal. It waits for the user's decision on how much tooling robustness to keep.
 - T2 to T6 and T8 come from the [2026-11-17 review](../project-reviews.md#full-project-review--2026-11-17). T2, T3, T4 and T8 each wait for a decision of the user.
-- T11 to T13 come from the [2026-12-24 review](../project-reviews.md#full-project-review--2026-12-24). Do T11 (idle sleep) before every other task. T13 (seek on a stopped engine) follows it.
+- T12 and T13 come from the [2026-12-24 review](../project-reviews.md#full-project-review--2026-12-24). T13 (seek on a stopped engine) waits for no decision.
 - T12 (stalled connection) waits for the user's decision on a time limit. Do it with T3 and T4.
 - T3 (missing key), T2 (empty clipboard) and T4 (failure messages) change what the user sees first. Do them before the others. T3 and T4 share one set of messages.
 - T6 (Gemini endpoint) and T5 (stray whitespace) change the same endpoint builder. Do T6 first. Neither waits for a decision.
@@ -48,7 +48,6 @@ No Blocking finding is open, and no Nit is open. No open task is bounded for imp
 - [T6](open/T6.md) — Non-blocking simplification. Gemini's endpoint is fixed in DESIGN but caller-supplied in the request path.
 - [T8](open/T8.md) — Non-blocking proposal, needs the user's decision. The packaged app is signed without the hardened runtime.
 - [T10](open/T10.md) — Non-blocking test gap. No test observes that the app asks the pasteboard for plain text.
-- [T11](open/T11.md) — Non-blocking, first in the order. The app keeps the Mac awake for as long as it runs.
 - [T12](open/T12.md) — Non-blocking, needs the user's decision. A stalled OpenAI connection never ends and reports nothing.
 - [T13](open/T13.md) — Non-blocking. A seek does not check for a stopped engine as the underrun resume does.
 

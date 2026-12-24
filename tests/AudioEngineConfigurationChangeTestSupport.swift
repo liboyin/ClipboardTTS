@@ -2,7 +2,8 @@ import XCTest
 import AVFoundation
 @testable import ClipboardTTSApp
 
-// Shared by the suites that simulate an audio configuration change. A real change needs a physical
+// Shared by the suites that simulate an audio configuration change, and by the suite that drives the
+// idle engine's release. A real change needs a physical
 // device switch, so each test stops the engine its player owns and posts the notification
 // AVFoundation would post for it, through a notification center the test owns.
 
@@ -25,6 +26,8 @@ struct ConfigurationChangePlayerContext {
     let processedPacket: ArmedPacketSignal
     /// The recoveries a held-recovery player has scheduled, or nil when recovery hops as in production.
     let heldRecoveries: HeldRecoveryScheduler?
+    /// The idle-engine releases the player has scheduled; none runs until the test runs it.
+    let heldEngineReleases: ManualAutomaticPlaybackScheduler
 }
 
 /// Keeps each configuration change's recovery instead of queuing it, so a test decides when it runs.
@@ -97,6 +100,7 @@ extension XCTestCase {
         let stateUpdates = AudioStateUpdateRecorder()
         let processedPacket = ArmedPacketSignal()
         let heldRecoveries = holdingRecoveries ? HeldRecoveryScheduler() : nil
+        let heldEngineReleases = ManualAutomaticPlaybackScheduler()
         let player = makeOwnedAudioPlayer(
             scheduledBufferObserver: scheduledBuffers.record,
             engineStarter: { engine in
@@ -110,7 +114,8 @@ extension XCTestCase {
             audioStateObserver: stateUpdates.record,
             notificationCenter: center,
             configurationChangeRecoveryScheduler: heldRecoveries.map { held in held.schedule }
-                ?? AudioPlayerManager.mainQueueRecoveryScheduler
+                ?? AudioPlayerManager.mainQueueRecoveryScheduler,
+            engineReleaseScheduler: heldEngineReleases.schedule
         )
         return ConfigurationChangePlayerContext(
             player: player,
@@ -123,7 +128,8 @@ extension XCTestCase {
             scheduledBuffers: scheduledBuffers,
             stateUpdates: stateUpdates,
             processedPacket: processedPacket,
-            heldRecoveries: heldRecoveries
+            heldRecoveries: heldRecoveries,
+            heldEngineReleases: heldEngineReleases
         )
     }
 

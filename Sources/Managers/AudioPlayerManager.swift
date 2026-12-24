@@ -12,8 +12,8 @@ import os
 /// scheduling entry is covered by `AudioPlayerManagerTests`. The pre-existing confinement rules:
 /// - Buffer state (`pcmData`, `bufferedPCMFrameCount`, `audioFormat`, and the scheduling
 ///   generations) is read and written only on `bufferQueue`.
-/// - The `@Published` properties, audio engine, `engineStarter`, `baseProgressOffset`, and the
-///   progress timer are confined to the main queue.
+/// - The `@Published` properties, audio engine, `engineStarter`, `baseProgressOffset`, the progress
+///   timer, and the idle engine's release are confined to the main queue.
 /// - `playerNode` scheduling and control run on `bufferQueue` or the main queue, matching the
 ///   threading pattern this class has always used for `AVAudioPlayerNode`.
 final class AudioPlayerManager: ObservableObject, @unchecked Sendable {
@@ -23,6 +23,10 @@ final class AudioPlayerManager: ObservableObject, @unchecked Sendable {
     /// seeks by, and the least a response must deliver to count as playable audio.
     static let bytesPerPCMFrame = MemoryLayout<Int16>.size
     private static let automaticPlaybackPrebufferDuration: TimeInterval = 0.1
+    /// How long the engine outlasts the speech it played. The node finishes its last buffer before that
+    /// sound has left the time-pitch unit and the output device, a Bluetooth one above all, so this
+    /// covers that tail. It also lets a quick Pause and Play keep the node's own schedule.
+    private static let engineReleaseDelay: TimeInterval = 5.0
     /// How often playback republishes its position while a stream plays.
     private static let progressTickInterval: TimeInterval = 0.1
     enum SampleRateUpdateResult: Equatable {
@@ -89,6 +93,8 @@ final class AudioPlayerManager: ObservableObject, @unchecked Sendable {
     /// asked for, a seek they chose, and the end of a request that has already terminated. Only an
     /// underrun is resumed by the PCM that arrives behind it, and only for the stream that stopped.
     private var underrunSuspendedGeneration: Int?
+    /// The stream whose request can still deliver PCM, or nil once that request has ended.
+    private var openStreamGeneration: Int?
     private let scheduledBufferObserver: (AVAudioPCMBuffer) -> Void
     private let engineStarter: (AVAudioEngine) throws -> Void
     /// Defers the automatic-playback start; the action it is given crosses to the main queue.
@@ -101,6 +107,10 @@ final class AudioPlayerManager: ObservableObject, @unchecked Sendable {
     /// loop; a caller that keeps the timer instead can fire the manager's own callback where it
     /// wants a tick, rather than waiting the cadence out.
     private let progressTimerScheduler: (Timer) -> Void
+    /// Defers the check that stops an idle engine; the action it is given must run on the main queue.
+    private let engineReleaseScheduler: (TimeInterval, @escaping @Sendable () -> Void) -> Void
+    /// Names the latest scheduled release, so an earlier one stands down. Main-queue confined.
+    private var latestEngineRelease = 0
     private let audioObservers: (processed: () -> Void, statePublished: () -> Void)
     private var progressTimer: Timer?
     private let notificationCenter: NotificationCenter
@@ -119,7 +129,8 @@ final class AudioPlayerManager: ObservableObject, @unchecked Sendable {
     /// driving those ticks runs. The processing observer runs after the audio queue handles a
     /// packet or a terminal event, and the state observer runs after publication. The notification
     /// center is where this engine's configuration changes are observed, and the recovery scheduler
-    /// must run each change's recovery later on the main queue, never on the posting thread.
+    /// must run each change's recovery later on the main queue, never on the posting thread. The release
+    /// scheduler defers the check that stops an idle engine.
     init(sampleRate: Double = AudioPlayerManager.defaultSampleRate,
          scheduledBufferObserver: @escaping (AVAudioPCMBuffer) -> Void = { _ in },
          engineStarter: @escaping (AVAudioEngine) throws -> Void = { try $0.start() },
@@ -141,7 +152,10 @@ final class AudioPlayerManager: ObservableObject, @unchecked Sendable {
          audioStateObserver: @escaping () -> Void = {},
          notificationCenter: NotificationCenter = .default,
          configurationChangeRecoveryScheduler: @escaping (@escaping @Sendable () -> Void) -> Void
-             = AudioPlayerManager.mainQueueRecoveryScheduler) {
+             = AudioPlayerManager.mainQueueRecoveryScheduler,
+         engineReleaseScheduler: @escaping (TimeInterval, @escaping @Sendable () -> Void) -> Void = { delay, action in
+             DispatchQueue.main.asyncAfter(deadline: .now() + delay, execute: action)
+         }) {
         self.scheduledBufferObserver = scheduledBufferObserver
         self.engineStarter = engineStarter
         self.automaticPlaybackScheduler = automaticPlaybackScheduler
@@ -150,6 +164,7 @@ final class AudioPlayerManager: ObservableObject, @unchecked Sendable {
         self.audioObservers = (processed: audioDataProcessingObserver, statePublished: audioStateObserver)
         self.notificationCenter = notificationCenter
         self.configurationChangeRecoveryScheduler = configurationChangeRecoveryScheduler
+        self.engineReleaseScheduler = engineReleaseScheduler
         let hasValidInitialSampleRate = Self.isSupportedSampleRate(sampleRate)
         let initialSampleRate = hasValidInitialSampleRate ? sampleRate : Self.defaultSampleRate
         setupEngine(sampleRate: initialSampleRate)
@@ -212,6 +227,9 @@ final class AudioPlayerManager: ObservableObject, @unchecked Sendable {
         guard changesAudioFormat(to: sampleRate) else {
             hasValidSampleRateConfiguration = true
             formatError = nil
+            // Settings applies the rate again on every edit, so an engine that is only idle stays
+            // stopped. One whose last start failed is retried, which is what clears that failure.
+            guard engineStartError != nil else { return .unchanged }
             return startEngineIfStopped() ? .unchanged : .engineStartFailed
         }
         stop()
@@ -253,6 +271,7 @@ final class AudioPlayerManager: ObservableObject, @unchecked Sendable {
         stop()
         return bufferQueue.sync {
             scheduleGeneration += 1
+            openStreamGeneration = scheduleGeneration
             return scheduleGeneration
         }
     }
@@ -346,6 +365,7 @@ final class AudioPlayerManager: ObservableObject, @unchecked Sendable {
             automaticPlaybackGeneration = nil
             automaticPlaybackSuppressedGeneration = nil
             underrunSuspendedGeneration = nil
+            openStreamGeneration = nil
             pcmData.removeAll()
             bufferedPCMFrameCount = 0
         }
@@ -358,6 +378,7 @@ final class AudioPlayerManager: ObservableObject, @unchecked Sendable {
             self.bufferDuration = 0.0
             self.playbackProgress = 0.0
             self.streamTermination = nil
+            self.scheduleEngineRelease()
         }
         if Thread.isMainThread {
             updatePublishedState()
@@ -424,6 +445,7 @@ final class AudioPlayerManager: ObservableObject, @unchecked Sendable {
         // for play() to seek back to zero and replay without requesting audio again.
         isPlaying = false
         stopProgressTimer()
+        scheduleEngineRelease()
     }
 
     private func schedule(_ buffer: AVAudioPCMBuffer) {
@@ -542,8 +564,14 @@ extension AudioPlayerManager {
             defer { self.audioObservers.processed() }
 
             DispatchQueue.main.async {
-                guard self.bufferQueue.sync(execute: { self.scheduleGeneration == streamGeneration }) else { return }
+                let isCurrent = self.bufferQueue.sync { () -> Bool in
+                    guard self.scheduleGeneration == streamGeneration else { return false }
+                    self.openStreamGeneration = nil
+                    return true
+                }
+                guard isCurrent else { return }
                 self.streamTermination = termination
+                self.scheduleEngineRelease()
                 self.audioObservers.statePublished()
             }
         }
@@ -577,6 +605,7 @@ extension AudioPlayerManager {
         playerNode.pause()
         isPlaying = false
         stopProgressTimer()
+        scheduleEngineRelease()
     }
 
     /// Stops playback where the buffered PCM ran out, recording whether more of it may still arrive.
@@ -647,6 +676,7 @@ extension AudioPlayerManager {
 
     fileprivate func publishEngineStart(succeeded: Bool) {
         engineStartError = succeeded ? nil : Self.engineStartFailureMessage
+        scheduleEngineRelease()
     }
 
     /// Starts a stopped engine for a new session, answering whether that session may begin.
@@ -657,6 +687,47 @@ extension AudioPlayerManager {
     func prepareForNewStream() -> Bool {
         guard hasValidSampleRateConfiguration else { return false }
         return startEngineIfStopped()
+    }
+}
+
+/// Releasing an idle engine. macOS holds the Mac awake for as long as an engine runs, whether or not
+/// it plays anything, so the engine runs only while speech plays or can still start by itself.
+extension AudioPlayerManager {
+    /// Schedules the check that stops the engine if nothing needs it by then, replacing an earlier one.
+    ///
+    /// Every start of the engine and every way speech comes to rest calls it, on the main queue. The
+    /// check judges the state it finds when it runs, so a call while speech plays costs nothing. Only
+    /// the latest check counts: one left over from an earlier Pause could otherwise run just after
+    /// later speech ended and cut its last sound off.
+    fileprivate func scheduleEngineRelease() {
+        latestEngineRelease += 1
+        let release = latestEngineRelease
+        engineReleaseScheduler(Self.engineReleaseDelay) { [weak self] in
+            guard let self, self.latestEngineRelease == release else { return }
+            self.stopEngineIfIdle()
+        }
+    }
+
+    /// Stops the engine unless speech is playing or can still start by itself.
+    ///
+    /// The buffered PCM and the published position stay, and the next Play, automatic start or new
+    /// session starts the engine again. `play()` then re-anchors the node, as it does after any stop.
+    private func stopEngineIfIdle() {
+        guard !isPlaying, !canStartWithoutPlay else { return }
+        engine.stop()
+    }
+
+    /// Whether the current stream can start or resume playback with no Play from the user.
+    ///
+    /// An underrun can only while its request is open. A stream stopped in any other way cannot. One
+    /// that has not played yet can while its request is open or its automatic start is pending.
+    private var canStartWithoutPlay: Bool {
+        bufferQueue.sync {
+            let isOpen = openStreamGeneration == scheduleGeneration
+            if underrunSuspendedGeneration == scheduleGeneration { return isOpen }
+            if automaticPlaybackSuppressedGeneration == scheduleGeneration { return false }
+            return isOpen || automaticPlaybackGeneration == scheduleGeneration
+        }
     }
 }
 
