@@ -53,6 +53,16 @@ extension TTSNetworkManager.RequestSettings {
         }
     }
 
+    /// These settings without the spaces and line breaks around each value, which is what a request uses.
+    ///
+    /// Such whitespace comes with a paste and is invisible in Settings, yet it changes the address, names
+    /// an unknown model, or makes `URLRequest` drop the key. What is stored and shown stays as typed.
+    var trimmed: Self {
+        func trim(_ value: String) -> String { value.trimmingCharacters(in: .whitespacesAndNewlines) }
+        return Self(baseURL: trim(baseURL), apiKey: trim(apiKey), model: trim(model), voice: trim(voice),
+                    provider: provider)
+    }
+
     /// Rewrites a saved OpenAI model or voice that only the retired speech API accepted.
     ///
     /// OpenAI speech now runs on the Realtime API, which rejects every `tts` speech model and the

@@ -30,6 +30,62 @@ final class TTSNetworkManagerRequestValuesTests: MockURLProtocolTestCase {
         }
     }
 
+    // MARK: - Whitespace around a value
+
+    func testAGeminiRequestDropsTheWhitespaceAroundItsValues() throws {
+        // WHY: A pasted key often ends in a line break. URLRequest drops such a header whole, so the
+        // request would carry no key and the user would be told that a key they can see is wrong.
+        let request = sentRequest(baseURL: "", apiKey: " key\n", model: "\tgemini tts ", voice: " Aoede \r\n", provider: "Gemini")
+        XCTAssertEqual(request?.value(forHTTPHeaderField: "x-goog-api-key"), "key")
+        XCTAssertEqual(request?.url?.absoluteString, geminiModels + "gemini%20tts:streamGenerateContent?alt=sse")
+        let config = try XCTUnwrap(sentBody(request)["generationConfig"] as? [String: Any])
+        let voice = (config["speechConfig"] as? [String: Any])?["voiceConfig"] as? [String: Any]
+        XCTAssertEqual((voice?["prebuiltVoiceConfig"] as? [String: Any])?["voiceName"] as? String, "Aoede")
+    }
+
+    func testACustomRequestDropsOnlyTheWhitespaceAroundItsValues() throws {
+        // WHY: A space after a Custom address leads to another path, and one before it is refused as an
+        // invalid address, though both look right in Settings. A space inside a name belongs to it.
+        let request = sentRequest(baseURL: " https://custom.api/v1/audio/speech \n", apiKey: "\nmy key ",
+                                  model: " my model ", voice: "\tmy voice\n", provider: "Custom")
+        XCTAssertEqual(request?.url?.absoluteString, "https://custom.api/v1/audio/speech")
+        XCTAssertEqual(request?.value(forHTTPHeaderField: "Authorization"), "Bearer my key")
+        let body = try sentBody(request)
+        XCTAssertEqual(body["model"] as? String, "my model")
+        XCTAssertEqual(body["voice"] as? String, "my voice")
+    }
+
+    func testAnOpenAIRequestDropsTheWhitespaceAroundItsValues() throws {
+        let connections = ScriptedRealtimeConnections()
+        let manager = TestNetworkFactory.makeManager(realtimeConnections: connections)
+        manager.updateSettings(baseURL: "", apiKey: " key\n", model: " gpt-realtime-2.1 ", voice: "cedar\n",
+                               selectedProvider: "OpenAI")
+
+        manager.streamTTS(text: " Hello \n") { _ in }
+
+        let connection = try XCTUnwrap(connections.all.first)
+        addTeardownBlock { connection.cancel(); connection.drain() }
+        XCTAssertEqual(connection.request.value(forHTTPHeaderField: "Authorization"), "Bearer key")
+        XCTAssertEqual(connection.request.url?.query, "model=gpt-realtime-2.1")
+        let session = connection.sentEvents.first?["session"] as? [String: Any]
+        let output = (session?["audio"] as? [String: Any])?["output"] as? [String: Any]
+        XCTAssertEqual(output?["voice"] as? String, "cedar")
+        // The text is the user's own, not a setting, so it is sent exactly as copied.
+        let content = (connection.sentEvents.dropFirst().first?["item"] as? [String: Any])?["content"] as? [[String: Any]]
+        XCTAssertEqual(content?.first?["text"] as? String, " Hello \n")
+    }
+
+    func testTheConfiguredValuesStayAsTyped() {
+        // WHY: Settings shows and stores what the user typed. A manager that rewrote it would disagree
+        // with the form about the same value.
+        let manager = TestNetworkFactory.makeManager()
+        manager.updateSettings(baseURL: " url ", apiKey: " key ", model: " model ", voice: " voice ",
+                               selectedProvider: "Custom")
+        let settings = manager.requestSettingsSnapshot()
+        XCTAssertEqual([settings.baseURL, settings.apiKey, settings.model, settings.voice],
+                       [" url ", " key ", " model ", " voice "])
+    }
+
     // MARK: - Helpers
 
     /// Starts one request and returns what reached the mock, or nil when none did.
@@ -59,5 +115,10 @@ final class TTSNetworkManagerRequestValuesTests: MockURLProtocolTestCase {
                           file: file, line: line)
         wait(for: [requestSent], timeout: 2.0)
         return sent.value
+    }
+
+    private func sentBody(_ request: URLRequest?) throws -> [String: Any] {
+        let body = try XCTUnwrap(request?.httpBody)
+        return try XCTUnwrap(JSONSerialization.jsonObject(with: body) as? [String: Any])
     }
 }

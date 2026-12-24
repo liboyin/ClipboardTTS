@@ -135,7 +135,7 @@ extension TTSNetworkManager {
         }
         let requestGeneration = revokeActiveRequest()
         clearLastError(requestGeneration: requestGeneration)
-        let settings = requestSettingsSnapshot()
+        let settings = requestSettingsSnapshot().trimmed
         if let missingSettingFailure = missingSettingFailure(in: settings) {
             failRequestBeforeItStarts(missingSettingFailure, requestGeneration: requestGeneration, client: client)
             return
