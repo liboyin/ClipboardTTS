@@ -19,8 +19,14 @@ final class TTSNetworkManagerRealtimeSilenceTests: MockURLProtocolTestCase {
             checks.withValue { $0.append((delay, check)) }
         }
 
-        func run(_ index: Int) {
-            checks.withValue { $0[index].run }()
+        /// Runs one check as if its delay had passed. A check that was never scheduled fails the test
+        /// rather than the process, so the assertions that explain it still run.
+        func run(_ index: Int, file: StaticString = #filePath, line: UInt = #line) {
+            let run = checks.withValue { $0.indices.contains(index) ? $0[index].run : nil }
+            guard let run else {
+                return XCTFail("The manager scheduled no silence check \(index).", file: file, line: line)
+            }
+            run()
         }
     }
 
@@ -105,12 +111,15 @@ final class TTSNetworkManagerRealtimeSilenceTests: MockURLProtocolTestCase {
         request.connection.deliverEvent(["type": "session.created", "session": [:]])
         settle(request)
         request.checks.run(0)
+        XCTAssertFalse(request.connection.isCancelled, "An event without audio must restart the limit.")
         request.connection.deliverAudio(pcm)
         settle(request)
         request.checks.run(1)
+        XCTAssertFalse(request.connection.isCancelled, "Audio must restart the limit.")
         request.connection.deliverAudio(Data())
         settle(request)
         request.checks.run(2)
+        XCTAssertFalse(request.connection.isCancelled, "An empty audio event must restart the limit.")
         settle(request)
         drainSpeechMainQueueTurn()
         XCTAssertEqual(request.events.recorded, [.audio(pcm)])
