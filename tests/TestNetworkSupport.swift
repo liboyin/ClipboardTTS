@@ -321,18 +321,25 @@ final class MockURLProtocolConstructionTests: XCTestCase {
     }
 }
 
+/// A pasteboard that answers only for the types it holds, as the real one does, so a reader that asks for
+/// another type than the test copied finds nothing.
 final class FakePasteboardReader: PasteboardReading {
-    private let text: String?
+    private let contents: [NSPasteboard.PasteboardType: String]
     /// Counts reads so a test can prove a dropped clipboard action never touched the pasteboard.
     /// Written and read on the main queue, where the menu's clipboard flow runs.
     private(set) var readCount = 0
 
-    init(text: String? = nil) {
-        self.text = text
+    /// Holds `text` as plain text, or nothing when it is nil.
+    convenience init(text: String? = nil) {
+        self.init(contents: text.map { [.string: $0] } ?? [:])
+    }
+
+    init(contents: [NSPasteboard.PasteboardType: String]) {
+        self.contents = contents
     }
 
     func string(forType dataType: NSPasteboard.PasteboardType) -> String? {
         readCount += 1
-        return text
+        return contents[dataType]
     }
 }

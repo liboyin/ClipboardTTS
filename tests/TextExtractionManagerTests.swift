@@ -1,4 +1,5 @@
 import XCTest
+import AppKit
 @testable import ClipboardTTSApp
 
 final class TextExtractionManagerTests: XCTestCase {
@@ -9,6 +10,15 @@ final class TextExtractionManagerTests: XCTestCase {
         // NSPasteboard.general, this deterministic fake value would not be returned.
         let manager = TextExtractionManager(pasteboard: FakePasteboardReader(text: "Hello clipboard"))
         XCTAssertEqual(manager.getCopiedText(), "Hello clipboard")
+    }
+
+    func testTextExtractionReadsThePlainTextBesideRicherVersionsOfIt() {
+        // WHY: A copy from a browser or an editor holds the same text in several types. Any other type
+        // than plain text would be read aloud with its markup, or not be found at all.
+        let rich: [NSPasteboard.PasteboardType: String] = [.html: "<b>Hello</b>", .rtf: "{\\rtf1 Hello}", .URL: "https://a.test"]
+        let copied = TextExtractionManager(pasteboard: FakePasteboardReader(contents: rich.merging([.string: "Hello"]) { $1 }))
+        XCTAssertEqual(copied.getCopiedText(), "Hello")
+        XCTAssertNil(TextExtractionManager(pasteboard: FakePasteboardReader(contents: rich)).getCopiedText())
     }
 
     func testTextExtractionEmptyPasteboard() {

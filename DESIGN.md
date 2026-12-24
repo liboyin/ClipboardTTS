@@ -235,7 +235,7 @@ For streaming requests, accept, parse, and account for provider data while holdi
     - `AppKitMenuAlertPresenter.presentAlert(title:message:)` activates the app and runs a modal `NSAlert` that nothing in a test would dismiss. `MenuBarView` builds the alert's copy, and tests assert it there.
     - `StandardAboutPanelPresenter.showAbout(applicationName:applicationVersion:)` orders AppKit's standard About panel to the front. Tests assert the panel's options in `StandardAboutPanelPresenter.aboutPanelOptions`.
     - `KeychainSecretStore`'s four members reach the developer's real Keychain, which the test rules forbid. Tests assert the account names in `APIKeyProvider`.
-    - `GeneralPasteboardReader.string(forType:)` reads the developer's real pasteboard, which the test rules forbid. Tests assert the text and the empty-text rule in `TextExtractionManager`, through an injected reader. No test observes the pasteboard type that it asks for, so only the smoke check covers that.
+    - `GeneralPasteboardReader.string(forType:)` reads the developer's real pasteboard, which the test rules forbid. Tests assert the text and the empty-text rule in `TextExtractionManager`, through an injected reader that answers only for the types it holds.
     - Each adapter carries an end-to-end smoke check, listed under README's [manual smoke checks](README.md#manual-smoke-checks), to run by hand when the exclusion changes (D17).
 
 ## Accepted Decisions
