@@ -4,6 +4,7 @@
 Each case runs the real script in a directory of its own, where xcodegen and xcodebuild are stand-ins. The
 stand-in build installs a small program that clang compiled and codesign signed, so the script's own tools
 judge a real binary. A case spoils one thing and expects the script to name it and to leave no archive.
+Arguments name the cases to run; without any, all of them run.
 """
 
 import os
@@ -14,7 +15,10 @@ import subprocess
 import sys
 import tempfile
 
-GIT_ENVIRONMENT = {**os.environ, "GIT_CONFIG_GLOBAL": os.devnull, "GIT_CONFIG_NOSYSTEM": "1"}
+# No Git variable of the caller is passed on: GIT_DIR or GIT_INDEX_FILE, as a hook exports them, would send what a
+# fixture writes to the caller's repository.
+GIT_ENVIRONMENT = {**{name: value for name, value in os.environ.items() if not name.startswith("GIT_")},
+                   "GIT_CONFIG_GLOBAL": os.devnull, "GIT_CONFIG_NOSYSTEM": "1"}
 REPO = pathlib.Path(__file__).resolve().parents[1]
 VERSION = "7.8.9"
 XCODEGEN = '#!/bin/sh\n[ "$1" = generate ] && echo generate >> calls.txt\n'
@@ -85,8 +89,8 @@ class Case:
         self.output = root / "build/package"
         self.archive = self.output / "ClipboardTTS.zip"
 
-    def package(self):
-        environment = {**GIT_ENVIRONMENT, "PATH": f"{self.root / 'tools'}:/usr/bin:/bin"}
+    def package(self, **variables):
+        environment = {**GIT_ENVIRONMENT, **variables, "PATH": f"{self.root / 'tools'}:/usr/bin:/bin"}
         self.result = run(str(self.root / "scripts/package.sh"), cwd=self.root, env=environment)
         calls = self.root / "calls.txt"
         self.calls = calls.read_text().split() if calls.exists() else []
@@ -131,16 +135,61 @@ def an_app_that_names_another_commit_is_refused(root, plain, _instrumented):
 
 
 def a_checkout_with_changes_is_named_as_modified(root, plain, _instrumented):
-    for change in ("tracked", "staged", "untracked"):
+    for change in ("tracked", "staged", "untracked", "ignored"):
         (root / change).mkdir()
         case = Case(root / change, plain, commit="{head}-modified")
-        with open(case.root / ("Sources.swift" if change == "untracked" else "project.yml"), "a") as file:
+        (case.root / "Sources").mkdir()
+        with open(case.root / ("Sources/Extra.swift" if change in ("untracked", "ignored") else "project.yml"), "a") as file:
             file.write("# changed\n")
         if change == "staged":
             git(case.root, "add", "project.yml")
+        if change == "untracked":  # an ordinary setting, which hides such a file from Git's own status
+            git(case.root, "config", "status.showUntrackedFiles", "no")
+        if change == "ignored":  # as a global ignore file does; the build takes the file all the same
+            (case.root / ".git/info/exclude").write_text("Extra.swift\n")
         case.package()
         assert case.result.returncode == 0, (change, case.result.stderr)
         assert f"Commit:  {case.head}-modified\n" in case.result.stdout, (change, case.result.stdout)
+
+
+def files_that_the_build_leaves_out_are_no_change(root, plain, _instrumented):
+    case = Case(root, plain)
+    (root / "Sources").mkdir()
+    (root / "Sources/.DS_Store").touch()  # Finder's, which XcodeGen leaves out
+    (root / ".git/info/exclude").write_text(".DS_Store\nnotes.txt\n")
+    (root / "notes.txt").touch()
+    assert case.package().result.returncode == 0 and f"Commit:  {case.head}\n" in case.result.stdout, case.result.stderr
+
+
+def other_repository(root):
+    """A repository of this test that stands for a caller's, and the variables with which a hook would point at it."""
+    root.mkdir()
+    (root / "work.txt").write_text("work\n")
+    git(root, "init", "-q")
+    git(root, "add", ".")
+    git(root, "commit", "-qm", "work")
+    (root / "staged.txt").write_text("staged\n")
+    git(root, "add", ".")
+    return {"GIT_DIR": str(root / ".git"), "GIT_WORK_TREE": str(root), "GIT_INDEX_FILE": str(root / ".git/index")}
+
+
+def the_commit_is_the_checkout_s_whatever_repository_a_caller_names(root, plain, _instrumented):
+    variables = other_repository(root / "caller")
+    (root / "checkout").mkdir()
+    case = Case(root / "checkout", plain).package(**variables)
+    assert case.result.returncode == 0 and f"Commit:  {case.head}\n" in case.result.stdout, case.result.stderr
+
+
+def this_verifier_leaves_a_caller_s_repository_alone(root, _plain, _instrumented):
+    variables = other_repository(root / "caller")
+
+    def state():
+        return git(root / "caller", "rev-parse", "HEAD"), (root / "caller/.git/index").read_bytes()
+
+    before = state()
+    result = run(sys.executable, __file__, "a_sound_app_is_archived_whole", env={**os.environ, **variables})
+    assert state() == before, "a fixture was written to the caller's repository"
+    assert (result.returncode, result.stdout) == (0, "1/1 packaging cases passed\n"), result.stdout + result.stderr
 
 
 def sources_outside_their_own_checkout_name_no_commit(root, plain, _instrumented):
@@ -203,7 +252,8 @@ def nothing_of_an_earlier_run_survives(root, plain, _instrumented):
 
 CASES = [a_sound_app_is_archived_whole, an_app_with_another_version_is_refused, an_app_without_a_version_is_refused,
          an_app_that_names_another_commit_is_refused, a_checkout_with_changes_is_named_as_modified,
-         sources_outside_their_own_checkout_name_no_commit, an_instrumented_program_is_refused, an_app_changed_after_signing_is_refused,
+         files_that_the_build_leaves_out_are_no_change, the_commit_is_the_checkout_s_whatever_repository_a_caller_names,
+         this_verifier_leaves_a_caller_s_repository_alone, sources_outside_their_own_checkout_name_no_commit, an_instrumented_program_is_refused, an_app_changed_after_signing_is_refused,
          an_app_that_its_archive_spoils_is_refused, an_app_without_a_program_is_refused,
          a_project_without_one_version_is_refused_before_a_build, nothing_of_an_earlier_run_survives]
 
@@ -211,6 +261,10 @@ CASES = [a_sound_app_is_archived_whole, an_app_with_another_version_is_refused, 
 def main():
     if sys.flags.optimize:
         sys.exit("error: Python's optimization removes the assertions that every case checks with")
+    unknown = set(sys.argv[1:]) - {case.__name__ for case in CASES}
+    if unknown:
+        sys.exit(f"error: unknown cases: {', '.join(sorted(unknown))}")
+    selected = [case for case in CASES if not sys.argv[1:] or case.__name__ in sys.argv[1:]]
     failures = []
     with tempfile.TemporaryDirectory() as directory:
         base = pathlib.Path(directory).resolve()
@@ -219,7 +273,7 @@ def main():
             built = run("xcrun", "clang", *flags, "-o", str(base / name), str(base / "main.c"))
             if built.returncode:
                 sys.exit(f"error: clang could not build the {name} program: {built.stderr}")
-        for case in CASES:
+        for case in selected:
             root = base / case.__name__
             root.mkdir()
             try:
@@ -228,7 +282,7 @@ def main():
                 failures.append(f"{case.__name__}: {type(error).__name__}: {error}")
     for failure in failures:
         print(f"FAIL {failure}")
-    print(f"{len(CASES) - len(failures)}/{len(CASES)} packaging cases passed")
+    print(f"{len(selected) - len(failures)}/{len(selected)} packaging cases passed")
     sys.exit(1 if failures else 0)
 
 

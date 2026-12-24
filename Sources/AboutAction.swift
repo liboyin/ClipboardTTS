@@ -44,6 +44,10 @@ struct BundleAboutMetadata: AboutMetadataProviding {
 
 /// Presents About information without coupling the Settings view to AppKit's global application.
 protocol AboutPanelPresenting {
+    /// Shows the panel for `applicationName`.
+    ///
+    /// `applicationVersion` is the marketing version, which every build of a release shares. `build` names the code
+    /// that this one was built from, or says that it is a development build.
     func showAbout(applicationName: String, applicationVersion: String, build: String)
 }
 
@@ -55,6 +59,7 @@ struct StandardAboutPanelPresenter: AboutPanelPresenting {
         licenseURL = bundle.url(forResource: "LICENSE", withExtension: nil)
     }
 
+    /// Orders AppKit's standard panel to the front, with `build` in brackets after `applicationVersion`.
     func showAbout(applicationName: String, applicationVersion: String, build: String) {
         // NSApplication is main-isolated; callers present from the main queue, so run there
         // synchronously and keep the same-thread behavior the panel had before this hop existed.

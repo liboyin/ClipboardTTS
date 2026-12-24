@@ -23,10 +23,15 @@ xcodegen generate
 
 # The About panel shows this commit. It is read after the generation, which can itself change a tracked file. A
 # copy of the sources outside their own Git checkout has no commit, and the app then says that it names none.
+#
+# Git variables of a caller, such as a hook, could name another repository or index. No setting of the user, such as
+# status.showUntrackedFiles or a global ignore file, may hide a file under Sources either: the build takes them all.
+# shellcheck disable=SC2046
+unset $(git rev-parse --local-env-vars)
 COMMIT=""
 if git ls-files --error-unmatch project.yml >/dev/null 2>&1; then
   COMMIT="$(git rev-parse --short=12 HEAD)"
-  CHANGES="$(git status --porcelain)"
+  CHANGES="$(git status --porcelain --untracked-files=all && git ls-files --others --exclude=.DS_Store -- Sources)"
   [ -z "$CHANGES" ] || COMMIT="$COMMIT-modified"
 fi
 
