@@ -863,6 +863,9 @@ def jobs_count_only_if_they_judged_every_mutant_of_one_candidate(root):
             ({"second": {"complete": False, "error": "why", "exit": 2}, "codes": (0, 2)}, "job 2 did not finish: why"),
             ({"codes": (0, 1)}, "job 2 did not finish: it exited 1"),
             ({"second": {"target_sha256": "other"}}, "job 2 tested another candidate: target_sha256 differs"),
+            # Jobs that agree with each other can still have tested another candidate than the evidence describes.
+            ({"first": {"target_sha256": "other"}, "second": {"target_sha256": "other"}},
+             "job 1 tested another candidate: target_sha256 differs; job 2 tested another"),
             ({"first": {"head": "other"}}, "job 1 tested another candidate: head differs"),
             ({"first": {"spec_sha256": "other"}}, "job 1 tested another candidate: spec_sha256 differs"),
             ({"second": {"tests": ["U"]}}, "job 2 tested another candidate: tests differs"),
