@@ -36,6 +36,8 @@ final class TTSNetworkManager: NSObject, ObservableObject, URLSessionDataDelegat
     /// handshake request. Production builds a WebSocket task from that session, so its policy and
     /// routing apply; tests substitute a scripted connection.
     let realtimeConnectionFactory: @Sendable (URLSession, URLRequest) -> RealtimeSpeechConnection
+    /// Runs a silent Realtime connection's check after a delay, on any queue.
+    let realtimeSilenceScheduler: @Sendable (TimeInterval, @escaping @Sendable () -> Void) -> Void
     /// The two points on the request-state path whose invariant is about what may interleave there.
     /// Production does nothing at either; both exist because such an invariant can only be stated
     /// from inside the window it protects.
@@ -112,6 +114,8 @@ final class TTSNetworkManager: NSObject, ObservableObject, URLSessionDataDelegat
         /// explicit non-`STOP` reason distinguishes a provider-truncated stream from a normal end.
         var geminiDeclaredFinishReason: String?
         var providerAudioByteCount = 0
+        /// How many Realtime frames this request has accounted for, which is what a silence check compares.
+        var realtimeFrameCount = 0
         /// Why a redirect this request was asked to follow was refused, if one was.
         /// `TTSNetworkManager+Redirects` owns both the decision and what it publishes.
         var refusedRedirect: RefusedRedirect?
@@ -133,6 +137,9 @@ final class TTSNetworkManager: NSObject, ObservableObject, URLSessionDataDelegat
          realtimeConnectionFactory: @escaping @Sendable (URLSession, URLRequest) -> RealtimeSpeechConnection = {
              $0.webSocketTask(with: $1)
          },
+         realtimeSilenceScheduler: @escaping @Sendable (TimeInterval, @escaping @Sendable () -> Void) -> Void = {
+             DispatchQueue.global().asyncAfter(deadline: .now() + $0, execute: $1)
+         },
          audioDeliveryQueue: DispatchQueue = DispatchQueue(label: "com.clipboardtts.ttsaudiodelivery"),
          callbackAuthority: CallbackAuthorityLocking = RecursiveCallbackAuthority(),
          revocationTransactionObserver: @escaping @Sendable () -> Void = {},
@@ -148,6 +155,7 @@ final class TTSNetworkManager: NSObject, ObservableObject, URLSessionDataDelegat
         )
         self.requestBodyEncoder = requestBodyEncoder
         self.realtimeConnectionFactory = realtimeConnectionFactory
+        self.realtimeSilenceScheduler = realtimeSilenceScheduler
         self.requestObservers = (revocationTransaction: revocationTransactionObserver,
                                  retryInstallation: retryInstallationObserver)
         self.sessionInvalidated = sessionInvalidated

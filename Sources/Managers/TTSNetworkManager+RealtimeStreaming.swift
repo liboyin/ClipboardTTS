@@ -6,18 +6,24 @@ import Foundation
 /// generation `streamTTS` took, cancelled by the same revocations, and its PCM and one terminal event
 /// reach the client through the same guarded, ordered delivery. What differs is only where its end
 /// comes from. An HTTP request ends when URLSession completes its task; a Realtime request ends at
-/// the first event that finishes or fails the response, or at the receive error that ends the
-/// connection, and it closes its own connection then.
+/// the first event that finishes or fails the response, at the receive error that ends the
+/// connection, or when the connection has been silent for too long, and it closes its own connection then.
 ///
 /// Every received frame is classified and accounted for while `stateQueue` owns the request, so a
 /// revocation either precedes it, and the frame finds no owner and is dropped, or follows it, and
 /// the PCM it accepted is withdrawn with the rest of that generation. The next frame is asked for
 /// only after this one is accounted for, so frames are handled one at a time and in order.
 extension TTSNetworkManager {
+    /// How long a Realtime connection may deliver no frame before its request fails (D49).
+    ///
+    /// URLSession bounds the silence of an HTTP request, but not that of a WebSocket: a receive on a
+    /// connection that went silent without closing, as one can after a change of network, waits forever.
+    static let realtimeSilenceLimit: TimeInterval = 30
+
     /// How one received frame left the request that owned the connection.
     private enum RealtimeProgress {
-        /// The response continues, so the next frame is wanted.
-        case awaitingMore
+        /// The response continues, so the next frame is wanted. Carries the number of frames so far.
+        case awaitingMore(frameCount: Int)
         /// The response ended; the request no longer owns the pipeline.
         case ended(RealtimeEnding)
     }
@@ -66,24 +72,37 @@ extension TTSNetworkManager {
         for event in events {
             connection.send(event) { _ in }
         }
-        receiveRealtimeFrame(from: connection)
+        receiveRealtimeFrame(from: connection, afterFrame: 0)
     }
 
-    private func receiveRealtimeFrame(from connection: RealtimeSpeechConnection) {
+    /// Asks for the next frame, and schedules the check that ends the request if none arrives in time.
+    ///
+    /// The check is never cancelled. It ends the request only if that request still owns the connection
+    /// and has accounted for no frame since, so one that a frame, a stop or a replacement overtook does
+    /// nothing. It holds the connection weakly, so a finished connection does not wait for it.
+    private func receiveRealtimeFrame(from connection: RealtimeSpeechConnection, afterFrame frameCount: Int) {
         connection.receive { [weak self] result in
             self?.handleRealtimeFrame(result, from: connection)
+        }
+        realtimeSilenceScheduler(Self.realtimeSilenceLimit) { [weak self, weak connection] in
+            guard let self, let connection else { return }
+            self.handleRealtimeFrame(.failure(URLError(.timedOut)), from: connection, ifStillAfterFrame: frameCount)
         }
     }
 
     /// Accounts for one received frame, then asks for the next or finishes the request.
+    ///
+    /// A silence check passes the frame count it was scheduled at, and does nothing once that is past.
     private func handleRealtimeFrame(_ result: Result<URLSessionWebSocketTask.Message, Error>,
-                                     from connection: RealtimeSpeechConnection) {
-        switch advanceRealtimeRequest(with: result, from: connection) {
+                                     from connection: RealtimeSpeechConnection,
+                                     ifStillAfterFrame expectedFrameCount: Int? = nil) {
+        switch advanceRealtimeRequest(with: result, from: connection, ifStillAfterFrame: expectedFrameCount) {
         case nil:
-            // Revoked or replaced: whatever revoked it already cancelled this connection.
+            // Revoked or replaced, and whatever did that already cancelled this connection; or a
+            // silence check that a later frame overtook.
             return
-        case .awaitingMore:
-            receiveRealtimeFrame(from: connection)
+        case .awaitingMore(let frameCount):
+            receiveRealtimeFrame(from: connection, afterFrame: frameCount)
         case .ended(let ending):
             connection.cancel()
             if let failureMessage = ending.failureMessage {
@@ -99,11 +118,15 @@ extension TTSNetworkManager {
         }
     }
 
-    /// Applies one frame to the request that owns `connection`, or returns nil when none does.
+    /// Applies one frame to the request that owns `connection`, or returns nil when none does or the
+    /// request has moved past `expectedFrameCount`.
     private func advanceRealtimeRequest(with result: Result<URLSessionWebSocketTask.Message, Error>,
-                                        from connection: RealtimeSpeechConnection) -> RealtimeProgress? {
+                                        from connection: RealtimeSpeechConnection,
+                                        ifStillAfterFrame expectedFrameCount: Int?) -> RealtimeProgress? {
         stateQueue.sync {
-            guard var context = activeRequest, context.owns(connection) else { return nil }
+            guard var context = activeRequest, context.owns(connection),
+                  expectedFrameCount.map({ $0 == context.realtimeFrameCount }) ?? true else { return nil }
+            context.realtimeFrameCount += 1
             let event = realtimeEvent(from: result)
             switch event {
             case .audio(let pcm)?:
@@ -113,11 +136,12 @@ extension TTSNetworkManager {
                     // frame cannot overtake it.
                     enqueueAudioDelivery(pcm, dataHandler: context.client.didReceiveAudio,
                                          requestGeneration: context.requestGeneration)
-                    activeRequest = context
                 }
-                return .awaitingMore
+                activeRequest = context
+                return .awaitingMore(frameCount: context.realtimeFrameCount)
             case .ignored?:
-                return .awaitingMore
+                activeRequest = context
+                return .awaitingMore(frameCount: context.realtimeFrameCount)
             case nil, .finished?, .stoppedEarly?, .failed?:
                 activeRequest = nil
                 return .ended(RealtimeEnding(

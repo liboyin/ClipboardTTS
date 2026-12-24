@@ -37,6 +37,8 @@ enum TestNetworkFactory {
         defaults: UserDefaults = InMemoryDefaults(),
         requestBodyEncoder: @escaping (Data) throws -> Data = { $0 },
         realtimeConnections: ScriptedRealtimeConnections? = nil,
+        // Dropped unless a test drives it: a check run on a real delay would outlive the test.
+        realtimeSilenceScheduler: @escaping @Sendable (TimeInterval, @escaping @Sendable () -> Void) -> Void = { _, _ in },
         audioDeliveryQueue: DispatchQueue = DispatchQueue(label: "com.clipboardtts.tests.audiodelivery"),
         callbackAuthority: CallbackAuthorityLocking = RecursiveCallbackAuthority(),
         revocationTransactionObserver: @escaping @Sendable () -> Void = {},
@@ -61,6 +63,7 @@ enum TestNetworkFactory {
             defaults: defaults,
             requestBodyEncoder: requestBodyEncoder,
             realtimeConnectionFactory: realtimeConnectionFactory,
+            realtimeSilenceScheduler: realtimeSilenceScheduler,
             audioDeliveryQueue: audioDeliveryQueue,
             callbackAuthority: callbackAuthority,
             revocationTransactionObserver: revocationTransactionObserver,
