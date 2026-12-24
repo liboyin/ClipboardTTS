@@ -21,6 +21,7 @@ No Blocking finding is open, and no Nit is open. No open task is bounded for imp
 - T3 (missing key), T2 (empty clipboard) and T4 (failure messages) change what the user sees first. Do them before the others. T3 and T4 share one set of messages.
 - T6 (Gemini endpoint) and T5 (stray whitespace) change the same endpoint builder. Do T6 first. Neither waits for a decision.
 - T8 (hardened runtime) and T10 (requested pasteboard type) depend on no other task. T10 waits for no decision.
+- T16 (packaging checks) comes from the release of v1.0.5 and waits for no decision. Do it before the next release.
 
 ## Shared constraints
 
@@ -44,6 +45,7 @@ No Blocking finding is open, and no Nit is open. No open task is bounded for imp
 - [T8](open/T8.md) — Non-blocking proposal, needs the user's decision. The packaged app is signed without the hardened runtime.
 - [T10](open/T10.md) — Non-blocking test gap. No test observes that the app asks the pasteboard for plain text.
 - [T13](open/T13.md) — Non-blocking. A seek does not check for a stopped engine as the underrun resume does.
+- [T16](open/T16.md) — Non-blocking. The packaging script does not check the version of the app that it built, or look for test instrumentation.
 
 ## Deferred findings
 
