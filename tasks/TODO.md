@@ -16,7 +16,7 @@ Until 2026-11-16, one plan file held all of this content. Its other parts moved 
 
 No Blocking finding is open, and no Nit is open. No open task is bounded for implementation.
 
-- T2, T5, T6 and T8 come from the [2026-11-17 review](../project-reviews.md#full-project-review--2026-11-17). The user deferred T8 (D54).
+- T5, T6 and T8 come from the [2026-11-17 review](../project-reviews.md#full-project-review--2026-11-17). The user deferred T8 (D54).
 - T13 (seek on a stopped engine) comes from the [2026-12-24 review](../project-reviews.md#full-project-review--2026-12-24). It waits for no decision.
 - T6 (Gemini endpoint) and T5 (stray whitespace) change the same endpoint builder. Do T6 first. Neither waits for a decision.
 - T8 (hardened runtime) and T10 (requested pasteboard type) depend on no other task. T10 waits for no decision.
@@ -36,7 +36,6 @@ No Blocking finding is open, and no Nit is open. No open task is bounded for imp
 
 ## Open tasks
 
-- [T2](open/T2.md) — Non-blocking, needs the user's decision. Speak Copied Text does nothing visible when the clipboard holds no text.
 - [T5](open/T5.md) — Non-blocking. Stray whitespace around an endpoint, model, voice or key reaches the provider.
 - [T6](open/T6.md) — Non-blocking simplification. Gemini's endpoint is fixed in DESIGN but caller-supplied in the request path.
 - [T8](open/T8.md) — Non-blocking proposal, deferred by the user. The packaged app is signed without the hardened runtime.

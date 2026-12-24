@@ -139,13 +139,20 @@ struct MenuBarView: View {
             let pipelineGeneration = networkManager.currentRequestGeneration()
             deferredClipboardAction.schedule(after: 0.2) {
                 guard networkManager.currentRequestGeneration() == pipelineGeneration,
-                      isReadyForNewSpeech,
-                      let text = textExtraction.getCopiedText() else { return }
+                      isReadyForNewSpeech else { return }
+                guard let text = textExtraction.getCopiedText() else {
+                    // The click already closed the menu, so a line inside it would go unseen (D52).
+                    alertPresenter.presentAlert(title: Self.noTextAlertTitle, message: Self.noTextAlertMessage)
+                    return
+                }
                 guard !refusesOversizedOpenAIText(text) else { return }
                 speechSession.start(text: text)
             }
         }
     }
+
+    private static let noTextAlertTitle = "No copied text"
+    private static let noTextAlertMessage = "The clipboard holds no text to speak. Copy some text and try again."
 
     /// The most clipboard text one OpenAI request is sent.
     ///

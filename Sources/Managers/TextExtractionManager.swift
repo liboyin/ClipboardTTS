@@ -25,10 +25,12 @@ struct TextExtractionManager {
         self.pasteboard = pasteboard
     }
 
+    /// Returns the copied text exactly as copied, or nil when it holds nothing to speak.
+    ///
+    /// Text of spaces and line breaks alone counts as nothing: it would spend a request on silence.
     func getCopiedText() -> String? {
-        if let copiedText = pasteboard.string(forType: .string), !copiedText.isEmpty {
-            return copiedText
-        }
-        return nil
+        guard let copiedText = pasteboard.string(forType: .string),
+              copiedText.contains(where: { !$0.isWhitespace }) else { return nil }
+        return copiedText
     }
 }

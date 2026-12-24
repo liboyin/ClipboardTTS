@@ -123,8 +123,10 @@ final class MenuBarDeferredClipboardActionTests: MockURLProtocolTestCase {
         // WHY: The pasteboard read is a side effect on the user's own data, and a burst of clicks
         // is one intent. When the read finds nothing to speak no request starts, so the pipeline
         // never changes hands and nothing downstream can tell the older attempt it is stale. Only
-        // the owner's newest-attempt token can, which is why it is not redundant.
+        // the owner's newest-attempt token can, which is why it is not redundant. The burst also
+        // raises one alert, not one for each click.
         let audioPlayer = makeOwnedAudioPlayer()
+        let alerts = RecordingMenuAlertPresenter()
         let pasteboard = FakePasteboardReader()
         let textExtraction = TextExtractionManager(pasteboard: pasteboard)
         let networkManager = TestNetworkFactory.makeManager()
@@ -134,7 +136,8 @@ final class MenuBarDeferredClipboardActionTests: MockURLProtocolTestCase {
             audioPlayer: audioPlayer,
             textExtraction: textExtraction,
             networkManager: networkManager,
-            deferredClipboardAction: DeferredClipboardAction(scheduler: deferral.scheduler)
+            deferredClipboardAction: DeferredClipboardAction(scheduler: deferral.scheduler),
+            alertPresenter: alerts
         )
 
         view.speakCopiedText()
@@ -142,7 +145,64 @@ final class MenuBarDeferredClipboardActionTests: MockURLProtocolTestCase {
         deferral.runDeferredActions()
 
         XCTAssertEqual(pasteboard.readCount, 1, "A burst of clicks may read the user's clipboard once.")
+        XCTAssertEqual(alerts.presentedTitles.count, 1)
         XCTAssertFalse(networkManager.isStreaming, "An empty clipboard starts no request.")
+    }
+
+    func testAClipboardWithoutTextIsReportedAndStartsNoRequest() {
+        // WHY: The click closes the menu, so a clipboard that holds an image or only blank text looked
+        // like a click the app ignored. The alert is the whole outcome: no request, and nothing left
+        // behind that the next click has to clear.
+        for text in [nil, "", " \n"] {
+            let audioPlayer = makeOwnedAudioPlayer()
+            let pasteboard = FakePasteboardReader(text: text)
+            let networkManager = TestNetworkFactory.makeManager()
+            networkManager.updateSettings(baseURL: "https://mock.api/v1/audio/speech", apiKey: "test", model: "test", voice: "test", selectedProvider: "Custom")
+            let deferral = CapturingDeferralScheduler()
+            let alerts = RecordingMenuAlertPresenter()
+            let view = makeMenu(
+                audioPlayer: audioPlayer,
+                textExtraction: TextExtractionManager(pasteboard: pasteboard),
+                networkManager: networkManager,
+                deferredClipboardAction: DeferredClipboardAction(scheduler: deferral.scheduler),
+                alertPresenter: alerts
+            )
+            let generationBefore = networkManager.currentRequestGeneration()
+
+            view.speakCopiedText()
+            XCTAssertTrue(alerts.presentedTitles.isEmpty, "Nothing is known before the clipboard is read.")
+            deferral.runDeferredActions()
+
+            XCTAssertEqual(alerts.presentedTitles, ["No copied text"])
+            XCTAssertEqual(alerts.presentedMessages, ["The clipboard holds no text to speak. Copy some text and try again."])
+            XCTAssertEqual(pasteboard.readCount, 1)
+            XCTAssertEqual(networkManager.currentRequestGeneration(), generationBefore, "No request may start.")
+            XCTAssertFalse(audioPlayer.hasAudio)
+            XCTAssertNil(networkManager.lastError, "The alert owns this outcome, so the menu must not repeat it.")
+        }
+    }
+
+    func testAStaleAttemptOverAClipboardWithoutTextReportsNothing() {
+        // WHY: An attempt that lost the pipeline speaks for no one. An alert from it would interrupt
+        // the speech that replaced it, over a clipboard it had no reason to read.
+        let pasteboard = FakePasteboardReader()
+        let networkManager = TestNetworkFactory.makeManager()
+        let deferral = CapturingDeferralScheduler()
+        let alerts = RecordingMenuAlertPresenter()
+        let view = makeMenu(
+            audioPlayer: makeOwnedAudioPlayer(),
+            textExtraction: TextExtractionManager(pasteboard: pasteboard),
+            networkManager: networkManager,
+            deferredClipboardAction: DeferredClipboardAction(scheduler: deferral.scheduler),
+            alertPresenter: alerts
+        )
+
+        view.speakCopiedText()
+        networkManager.stopStreaming() // Advances the request generation, as any other owner does.
+        deferral.runDeferredActions()
+
+        XCTAssertEqual(pasteboard.readCount, 0)
+        XCTAssertTrue(alerts.presentedTitles.isEmpty)
     }
 
     func testSpeakAfterClearingAnActiveStreamStartsANewRequest() {
