@@ -106,7 +106,7 @@ EXCLUDED_SYMBOLS = (
     ),
     (
         "AboutAction.swift",
-        "StandardAboutPanelPresenter.showAbout(applicationName:applicationVersion:)",
+        "StandardAboutPanelPresenter.showAbout(applicationName:applicationVersion:build:)",
         "orders AppKit's standard About panel to the front",
     ),
     (

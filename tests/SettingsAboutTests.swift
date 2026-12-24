@@ -14,6 +14,22 @@ final class SettingsAboutTests: XCTestCase {
 
         XCTAssertEqual(metadata.applicationName, expectedName)
         XCTAssertEqual(metadata.applicationVersion, expectedVersion)
+        // The key must reach the bundle, or a packaged app could never name its commit. No test is packaged.
+        XCTAssertEqual(Bundle.main.object(forInfoDictionaryKey: "ClipboardTTSCommit") as? String, "")
+        XCTAssertEqual(metadata.build, "development build")
+    }
+
+    func testAPackagedAppNamesItsCommitAndAnyOtherBuildSaysItHasNone() {
+        // WHY: Every build between two releases has the same version, so only the commit tells which code an
+        // installed copy runs. An empty pair of brackets, or a build number of 1, would look like an answer.
+        let cases: [(value: Any?, build: String)] = [
+            ("94c25df270b0", "94c25df270b0"), ("94c25df270b0-modified", "94c25df270b0-modified"),
+            ("", "development build"), (nil, "development build"), (7, "development build")
+        ]
+        for (value, build) in cases {
+            let metadata = BundleAboutMetadata(bundle: BundleInfoStub(values: ["ClipboardTTSCommit": value as Any, "CFBundleVersion": "1"]))
+            XCTAssertEqual(metadata.build, build)
+        }
     }
 
     func testBundleAboutMetadataReadsNameAndMarketingVersionFromInfoDictionary() {
@@ -34,7 +50,7 @@ final class SettingsAboutTests: XCTestCase {
         // The Settings form's forwarding to this action is proven by the hosted About-button test.
         let presenter = CapturingAboutPanelPresenter()
         let action = AboutAction(
-            metadata: StaticAboutMetadata(applicationName: "Test Clipboard TTS", applicationVersion: "7.3"),
+            metadata: StaticAboutMetadata(applicationName: "Test Clipboard TTS", applicationVersion: "7.3", build: "abc"),
             presenter: presenter
         )
 
@@ -42,6 +58,17 @@ final class SettingsAboutTests: XCTestCase {
 
         XCTAssertEqual(presenter.presentedApplicationName, "Test Clipboard TTS")
         XCTAssertEqual(presenter.presentedApplicationVersion, "7.3")
+        XCTAssertEqual(presenter.presentedBuild, "abc")
+    }
+
+    func testStandardAboutPanelOptionsNameTheVersionAndTheBuildApart() {
+        // WHY: AppKit fills a missing option from the bundle, so a dropped build would show as "(1)".
+        let options = StandardAboutPanelPresenter().aboutPanelOptions(
+            applicationName: "Test Clipboard TTS", applicationVersion: "7.3", build: "abc"
+        )
+        XCTAssertEqual(options[.applicationName] as? String, "Test Clipboard TTS")
+        XCTAssertEqual(options[.applicationVersion] as? String, "7.3")
+        XCTAssertEqual(options[.version] as? String, "abc")
     }
 
     func testStandardAboutPanelOptionsLinkToBundledLicense() throws {
@@ -50,7 +77,8 @@ final class SettingsAboutTests: XCTestCase {
         let expectedLicenseURL = try XCTUnwrap(Bundle.main.url(forResource: "LICENSE", withExtension: nil))
         let options = StandardAboutPanelPresenter().aboutPanelOptions(
             applicationName: "Test Clipboard TTS",
-            applicationVersion: "7.3"
+            applicationVersion: "7.3",
+            build: "abc"
         )
         let credits = try XCTUnwrap(options[.credits] as? NSAttributedString)
         let licenseRange = (credits.string as NSString).range(of: "LICENSE")
@@ -84,7 +112,7 @@ final class SettingsAboutButtonWiringTests: MockURLProtocolTestCase {
             secretStore: secretStore,
             defaults: defaults,
             aboutAction: AboutAction(
-                metadata: StaticAboutMetadata(applicationName: "Test Clipboard TTS", applicationVersion: "7.3"),
+                metadata: StaticAboutMetadata(applicationName: "Test Clipboard TTS", applicationVersion: "7.3", build: "abc"),
                 presenter: presenter
             ),
             testCase: self
@@ -101,6 +129,7 @@ final class SettingsAboutButtonWiringTests: MockURLProtocolTestCase {
 private struct StaticAboutMetadata: AboutMetadataProviding {
     let applicationName: String
     let applicationVersion: String
+    let build: String
 }
 
 private struct BundleInfoStub: BundleInfoReading {
@@ -114,9 +143,11 @@ private struct BundleInfoStub: BundleInfoReading {
 private final class CapturingAboutPanelPresenter: AboutPanelPresenting {
     private(set) var presentedApplicationName: String?
     private(set) var presentedApplicationVersion: String?
+    private(set) var presentedBuild: String?
 
-    func showAbout(applicationName: String, applicationVersion: String) {
+    func showAbout(applicationName: String, applicationVersion: String, build: String) {
         presentedApplicationName = applicationName
         presentedApplicationVersion = applicationVersion
+        presentedBuild = build
     }
 }

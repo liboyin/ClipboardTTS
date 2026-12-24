@@ -4,6 +4,8 @@ import AppKit
 protocol AboutMetadataProviding {
     var applicationName: String { get }
     var applicationVersion: String { get }
+    /// Names the code this app was built from, which its version alone does not between two releases.
+    var build: String { get }
 }
 
 /// Retrieves values from an application's Info.plist without exposing bundle-global state to tests.
@@ -30,11 +32,19 @@ struct BundleAboutMetadata: AboutMetadataProviding {
         bundle.object(forInfoDictionaryKey: "CFBundleShortVersionString") as? String
             ?? ""
     }
+
+    /// The commit that `scripts/package.sh` built from, marked when the checkout had other changes too.
+    ///
+    /// Any other build, such as one from Xcode, has an empty value there and says so.
+    var build: String {
+        let commit = bundle.object(forInfoDictionaryKey: "ClipboardTTSCommit") as? String ?? ""
+        return commit.isEmpty ? "development build" : commit
+    }
 }
 
 /// Presents About information without coupling the Settings view to AppKit's global application.
 protocol AboutPanelPresenting {
-    func showAbout(applicationName: String, applicationVersion: String)
+    func showAbout(applicationName: String, applicationVersion: String, build: String)
 }
 
 /// Opens macOS's standard About panel with application bundle metadata.
@@ -45,12 +55,12 @@ struct StandardAboutPanelPresenter: AboutPanelPresenting {
         licenseURL = bundle.url(forResource: "LICENSE", withExtension: nil)
     }
 
-    func showAbout(applicationName: String, applicationVersion: String) {
+    func showAbout(applicationName: String, applicationVersion: String, build: String) {
         // NSApplication is main-isolated; callers present from the main queue, so run there
         // synchronously and keep the same-thread behavior the panel had before this hop existed.
         let present: @MainActor @Sendable () -> Void = {
             NSApplication.shared.orderFrontStandardAboutPanel(
-                options: self.aboutPanelOptions(applicationName: applicationName, applicationVersion: applicationVersion)
+                options: self.aboutPanelOptions(applicationName: applicationName, applicationVersion: applicationVersion, build: build)
             )
         }
         if Thread.isMainThread {
@@ -61,8 +71,12 @@ struct StandardAboutPanelPresenter: AboutPanelPresenting {
     }
 
     /// Returns the standard panel options, including a navigable link to the bundled license.
+    ///
+    /// AppKit shows them as "Version 1.0 (build)". Without `.version` it would show `CFBundleVersion`, which is
+    /// the same in every build of this app.
     func aboutPanelOptions(applicationName: String,
-                           applicationVersion: String) -> [NSApplication.AboutPanelOptionKey: Any] {
+                           applicationVersion: String,
+                           build: String) -> [NSApplication.AboutPanelOptionKey: Any] {
         let credits = NSMutableAttributedString(
             string: "Licensed under the GNU Affero General Public License v3. See the included LICENSE file."
         )
@@ -73,6 +87,7 @@ struct StandardAboutPanelPresenter: AboutPanelPresenting {
         return [
             .applicationName: applicationName,
             .applicationVersion: applicationVersion,
+            .version: build,
             .credits: credits
         ]
     }
@@ -92,7 +107,8 @@ struct AboutAction {
     func showAbout() {
         presenter.showAbout(
             applicationName: metadata.applicationName,
-            applicationVersion: metadata.applicationVersion
+            applicationVersion: metadata.applicationVersion,
+            build: metadata.build
         )
     }
 }

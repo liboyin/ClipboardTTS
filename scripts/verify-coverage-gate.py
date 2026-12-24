@@ -28,8 +28,8 @@ EXCLUDED_FUNCTIONS = {
         ("AppKitMenuAlertPresenter.presentAlert(title:message:)", 10),
     ),
     "AboutAction.swift": (
-        ("StandardAboutPanelPresenter.showAbout(applicationName:applicationVersion:)", 14),
-        ("closure #1 in StandardAboutPanelPresenter.showAbout(applicationName:applicationVersion:)", 5),
+        ("StandardAboutPanelPresenter.showAbout(applicationName:applicationVersion:build:)", 14),
+        ("closure #1 in StandardAboutPanelPresenter.showAbout(applicationName:applicationVersion:build:)", 5),
     ),
     "SecretStore.swift": (
         ("KeychainSecretStore.secret(for:)", 16),

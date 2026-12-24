@@ -14,12 +14,15 @@ import subprocess
 import sys
 import tempfile
 
+GIT_ENVIRONMENT = {**os.environ, "GIT_CONFIG_GLOBAL": os.devnull, "GIT_CONFIG_NOSYSTEM": "1"}
 REPO = pathlib.Path(__file__).resolve().parents[1]
 VERSION = "7.8.9"
 XCODEGEN = '#!/bin/sh\n[ "$1" = generate ] && echo generate >> calls.txt\n'
 # Refuses a derived-data directory that already exists, as a build that must start from nothing would show.
 XCODEBUILD = """#!/bin/sh
 echo build >> calls.txt
+echo "no commit was passed" > commit.txt
+for argument; do case "$argument" in CLIPBOARDTTS_COMMIT=*) echo "$argument" > commit.txt;; esac; done
 while [ $# -gt 0 ]; do [ "$1" = -derivedDataPath ] && derived="$2"; shift; done
 [ -e "$derived" ] && { echo "the build directory was not empty" >&2; exit 70; }
 [ -e build-fails ] && exit 65
@@ -31,8 +34,15 @@ def run(*command, **options):
     return subprocess.run(command, capture_output=True, text=True, timeout=60, **options)
 
 
-def make_app(product, program, version):
-    """Installs program as a signed ClipboardTTS.app that states version."""
+def git(root, *arguments):
+    """Runs Git apart from the developer's configuration, such as commit signing or hooks."""
+    result = run("git", "-c", "user.name=v", "-c", "user.email=v@v", *arguments, cwd=root, env=GIT_ENVIRONMENT)
+    assert result.returncode == 0, result.stderr
+    return result.stdout.strip()
+
+
+def make_app(product, program, version, commit):
+    """Installs program as a signed ClipboardTTS.app that states version and commit, each unless it is None."""
     app = product / "ClipboardTTS.app"
     (app / "Contents/MacOS").mkdir(parents=True)
     (app / "Contents/Resources").mkdir()
@@ -41,6 +51,8 @@ def make_app(product, program, version):
     info = {"CFBundleExecutable": "ClipboardTTS", "CFBundleIdentifier": "test.package", "CFBundlePackageType": "APPL"}
     if version:
         info["CFBundleShortVersionString"] = version
+    if commit is not None:
+        info["ClipboardTTSCommit"] = commit
     (app / "Contents/Info.plist").write_bytes(plistlib.dumps(info))
     signed = run("codesign", "--force", "--sign", "-", str(app))
     assert signed.returncode == 0, signed.stderr
@@ -50,7 +62,8 @@ def make_app(product, program, version):
 class Case:
     """One checkout of the script, and what running it left behind."""
 
-    def __init__(self, root, program, version=VERSION, project_versions=(VERSION,)):
+    def __init__(self, root, program, version=VERSION, project_versions=(VERSION,), in_git=True, commit="{head}"):
+        """commit is what the app states, where {head} stands for the commit of the checkout."""
         self.root = root
         (root / "scripts").mkdir()
         shutil.copy(REPO / "scripts/package.sh", root / "scripts/package.sh")
@@ -61,12 +74,19 @@ class Case:
         for name, text in (("xcodegen", XCODEGEN), ("xcodebuild", XCODEBUILD)):
             (tools / name).write_text(text)
             (tools / name).chmod(0o755)
-        self.app = make_app(root / "product", program, version)
+        (root / ".gitignore").write_text("build/\ncalls.txt\ncommit.txt\nproduct/\ntools/\n")
+        self.head = ""
+        if in_git:
+            git(root, "init", "-q")
+            git(root, "add", ".")
+            git(root, "commit", "-qm", "checkout")
+            self.head = git(root, "rev-parse", "HEAD")[:12]
+        self.app = make_app(root / "product", program, version, commit and commit.format(head=self.head))
         self.output = root / "build/package"
         self.archive = self.output / "ClipboardTTS.zip"
 
     def package(self):
-        environment = {**os.environ, "PATH": f"{self.root / 'tools'}:/usr/bin:/bin"}
+        environment = {**GIT_ENVIRONMENT, "PATH": f"{self.root / 'tools'}:/usr/bin:/bin"}
         self.result = run(str(self.root / "scripts/package.sh"), cwd=self.root, env=environment)
         calls = self.root / "calls.txt"
         self.calls = calls.read_text().split() if calls.exists() else []
@@ -86,6 +106,8 @@ def a_sound_app_is_archived_whole(root, plain, _instrumented):
     assert case.calls == ["generate", "build"], case.calls
     assert f"Built and checked: ClipboardTTS {VERSION}" in case.result.stdout, case.result.stdout
     assert str(case.archive) in case.result.stdout, case.result.stdout
+    assert f"Commit:  {case.head}\n" in case.result.stdout, case.result.stdout
+    assert (root / "commit.txt").read_text() == f"CLIPBOARDTTS_COMMIT={case.head}\n", "the build was given another commit"
     assert run("ditto", "-x", "-k", str(case.archive), str(root / "user")).returncode == 0
     assert run("codesign", "--verify", "--strict", str(root / "user/ClipboardTTS.app")).returncode == 0
     assert sorted(p.name for p in case.output.iterdir()) == ["Build", "ClipboardTTS.zip"], "scratch files were left"
@@ -97,6 +119,41 @@ def an_app_with_another_version_is_refused(root, plain, _instrumented):
 
 def an_app_without_a_version_is_refused(root, plain, _instrumented):
     Case(root, plain, version=None).refuses("states no version")
+
+
+def an_app_that_names_another_commit_is_refused(root, plain, _instrumented):
+    for index, commit in enumerate(("0123456789ab", "", "{head}-modified")):
+        (root / str(index)).mkdir()
+        case = Case(root / str(index), plain, commit=commit)
+        case.refuses(f"names commit '{commit.format(head=case.head)}', and the checkout is at '{case.head}'")
+    (root / "none").mkdir()
+    Case(root / "none", plain, commit=None).refuses("has no place for its commit")
+
+
+def a_checkout_with_changes_is_named_as_modified(root, plain, _instrumented):
+    for change in ("tracked", "staged", "untracked"):
+        (root / change).mkdir()
+        case = Case(root / change, plain, commit="{head}-modified")
+        with open(case.root / ("Sources.swift" if change == "untracked" else "project.yml"), "a") as file:
+            file.write("# changed\n")
+        if change == "staged":
+            git(case.root, "add", "project.yml")
+        case.package()
+        assert case.result.returncode == 0, (change, case.result.stderr)
+        assert f"Commit:  {case.head}-modified\n" in case.result.stdout, (change, case.result.stdout)
+
+
+def sources_outside_their_own_checkout_name_no_commit(root, plain, _instrumented):
+    # A downloaded copy still builds. One that lies inside another repository must not take the commit of that one.
+    (root / "copy").mkdir()
+    case = Case(root / "copy", plain, in_git=False).package()
+    assert case.result.returncode == 0 and "Commit:  none, because" in case.result.stdout, case.result.stderr
+    git(root, "init", "-q")
+    git(root, "commit", "-q", "--allow-empty", "-m", "another project")
+    (root / "nested").mkdir()
+    case = Case(root / "nested", plain, in_git=False).package()
+    assert case.result.returncode == 0 and "Commit:  none, because" in case.result.stdout, case.result.stderr
+    assert (root / "nested/commit.txt").read_text() == "CLIPBOARDTTS_COMMIT=\n"
 
 
 def an_instrumented_program_is_refused(root, _plain, instrumented):
@@ -145,7 +202,8 @@ def nothing_of_an_earlier_run_survives(root, plain, _instrumented):
 
 
 CASES = [a_sound_app_is_archived_whole, an_app_with_another_version_is_refused, an_app_without_a_version_is_refused,
-         an_instrumented_program_is_refused, an_app_changed_after_signing_is_refused,
+         an_app_that_names_another_commit_is_refused, a_checkout_with_changes_is_named_as_modified,
+         sources_outside_their_own_checkout_name_no_commit, an_instrumented_program_is_refused, an_app_changed_after_signing_is_refused,
          an_app_that_its_archive_spoils_is_refused, an_app_without_a_program_is_refused,
          a_project_without_one_version_is_refused_before_a_build, nothing_of_an_earlier_run_survives]
 

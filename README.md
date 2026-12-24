@@ -67,7 +67,7 @@ For focused XCTest runs, use the generated `ClipboardTTSApp` scheme with `-desti
 Each symbol the coverage gate excludes carries an end-to-end check to run by hand when its exclusion changes:
 
 - **Menu alert** (`AppKitMenuAlertPresenter`): Copy an image and click **Speak Copied Text**, and confirm that the app comes to the front with an alert that the clipboard holds no text. With OpenAI selected, copy more than 4,096 characters and speak them from the menu, and confirm that the alert names the limit and the length of the text. The menu is the only path that presents these alerts.
-- **About panel** (`StandardAboutPanelPresenter`): Open Settings and click **About Clipboard TTS** in the sidebar footer, and confirm the panel shows the application's name and version.
+- **About panel** (`StandardAboutPanelPresenter`): Open Settings and click **About Clipboard TTS** in the sidebar footer, and confirm the panel shows the application's name, its version, and in brackets the commit that `scripts/package.sh` printed.
 - **Pasteboard** (`GeneralPasteboardReader`): Copy a short text, open the menu and click **Speak Copied Text**, and confirm that the app speaks that text.
 - **Keychain** (`KeychainSecretStore`): Save an API key in Settings, quit, relaunch and confirm the key is still there, then clear that field, quit, relaunch and confirm it is gone — clearing a key is what reaches `deleteSecret`, which is excluded alongside the read and the write.
 
@@ -167,7 +167,14 @@ Running natively removes most of Docker's latency. The GPU halves generation tim
 
 ## Packaging
 
-To distribute locally without an Apple Developer Program account (ad-hoc signed, not notarized), run `scripts/package.sh`. It builds from an empty `build/package/` and writes `build/package/ClipboardTTS.zip`. The archive appears only after the app inside it has passed three checks: it has the version of `project.yml`, it holds no coverage instrumentation, and its signature is valid. `scripts/verify-package.py` verifies these checks with stand-in builds, and the gates run it.
+To distribute locally without an Apple Developer Program account (ad-hoc signed, not notarized), run `scripts/package.sh`. It builds from an empty `build/package/` and writes `build/package/ClipboardTTS.zip`. The archive appears only after the app inside it has passed these checks:
+
+- It has the version of `project.yml`.
+- It names the commit of the checkout. The About panel shows that commit, and adds `modified` if the checkout held other changes.
+- It holds no coverage instrumentation.
+- Its signature is valid.
+
+`scripts/verify-package.py` verifies these checks with stand-in builds, and the gates run it.
 
 The script names no destination, so `xcodebuild` builds for the first one it matches, which on an Apple silicon Mac is `arm64` alone. Package on Apple silicon, because the app is distributed for it only.
 

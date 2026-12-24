@@ -18,6 +18,8 @@
 	<string>1.0.6</string>
 	<key>CFBundleVersion</key>
 	<string>1</string>
+	<key>ClipboardTTSCommit</key>
+	<string>$(CLIPBOARDTTS_COMMIT)</string>
 	<key>LSUIElement</key>
 	<true/>
 	<key>NSServices</key>

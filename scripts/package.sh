@@ -1,7 +1,8 @@
 #!/usr/bin/env bash
 # Builds the app from an empty directory, archives it, and checks the app inside that archive.
-# An archive exists only after every check has passed: the version is project.yml's, the program holds
-# no coverage instrumentation, and the signature is valid. scripts/verify-package.py verifies this.
+# An archive exists only after every check has passed: the version is project.yml's, the commit is the
+# checkout's, the program holds no coverage instrumentation, and the signature is valid.
+# scripts/verify-package.py verifies this.
 set -euo pipefail
 CDPATH= cd -- "$(dirname -- "$0")/.."
 
@@ -20,6 +21,15 @@ VERSION="$(sed -n 's/^ *CFBundleShortVersionString: "\([^"]*\)" *$/\1/p' project
 
 xcodegen generate
 
+# The About panel shows this commit. It is read after the generation, which can itself change a tracked file. A
+# copy of the sources outside their own Git checkout has no commit, and the app then says that it names none.
+COMMIT=""
+if git ls-files --error-unmatch project.yml >/dev/null 2>&1; then
+  COMMIT="$(git rev-parse --short=12 HEAD)"
+  CHANGES="$(git status --porcelain)"
+  [ -z "$CHANGES" ] || COMMIT="$COMMIT-modified"
+fi
+
 xcodebuild \
   -project ClipboardTTSApp.xcodeproj \
   -scheme ClipboardTTSApp \
@@ -28,6 +38,7 @@ xcodebuild \
   CODE_SIGN_IDENTITY="-" \
   CODE_SIGNING_REQUIRED=YES \
   CODE_SIGNING_ALLOWED=YES \
+  CLIPBOARDTTS_COMMIT="$COMMIT" \
   build
 
 APP="$OUTPUT/Build/Products/Release/ClipboardTTS.app"
@@ -40,6 +51,9 @@ UNPACKED="$OUTPUT/unpacked/ClipboardTTS.app"
 BUILT_VERSION="$(plutil -extract CFBundleShortVersionString raw "$UNPACKED/Contents/Info.plist")" \
   || fail "the built app states no version"
 [ "$BUILT_VERSION" = "$VERSION" ] || fail "the built app says version $BUILT_VERSION, and project.yml says $VERSION"
+BUILT_COMMIT="$(plutil -extract ClipboardTTSCommit raw "$UNPACKED/Contents/Info.plist")" \
+  || fail "the built app has no place for its commit"
+[ "$BUILT_COMMIT" = "$COMMIT" ] || fail "the built app names commit '$BUILT_COMMIT', and the checkout is at '$COMMIT'"
 LOAD_COMMANDS="$(otool -l "$UNPACKED/Contents/MacOS/ClipboardTTS")" || fail "the built program cannot be read"
 if grep -qiE '__llvm_(cov|prf)' <<< "$LOAD_COMMANDS"; then
   fail "the built program holds coverage instrumentation, which belongs only in a test build"
@@ -51,6 +65,7 @@ mv "$OUTPUT/unchecked.zip" "$ARCHIVE"
 cat <<EOT
 
 Built and checked: ClipboardTTS $VERSION
+Commit:  ${COMMIT:-none, because this is not a Git checkout of the project}
 App:     $APP
 Archive: $ARCHIVE
 
