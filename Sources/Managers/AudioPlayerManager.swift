@@ -439,13 +439,14 @@ final class AudioPlayerManager: ObservableObject, @unchecked Sendable {
         playbackProgress = clampedProgress
         baseProgressOffset = clampedProgress
 
+        // A seek ends an underrun wherever it lands, and that can leave nothing to keep the engine for.
+        scheduleEngineRelease()
         guard reachedBufferEnd else { return }
 
         // playerNode.stop() above clears every scheduled buffer, while pcmData is retained
         // for play() to seek back to zero and replay without requesting audio again.
         isPlaying = false
         stopProgressTimer()
-        scheduleEngineRelease()
     }
 
     private func schedule(_ buffer: AVAudioPCMBuffer) {

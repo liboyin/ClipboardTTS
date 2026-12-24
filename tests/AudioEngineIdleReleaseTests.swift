@@ -152,6 +152,23 @@ final class AudioEngineIdleReleaseTests: XCTestCase {
         XCTAssertFalse(underrun.engine.isRunning, "No more audio can end this underrun.")
     }
 
+    func testASeekBackDuringAnUnderrunReleasesTheEngineWhileTheRequestIsOpen() {
+        // WHY: The seek is the user's choice of position, so later audio no longer resumes playback.
+        // The underrun's own release has already stood down by then, and a slow request can stay open
+        // for long, so the seek itself has to ask for the next one.
+        let context = makeConfigurationChangePlayer()
+        startPlayingStream(in: context)
+        reachBufferedEnd(in: context)
+        runHeldReleases(in: context)
+        XCTAssertTrue(context.engine.isRunning, "Precondition: the open underrun keeps the engine.")
+
+        context.player.seek(to: 0.25)
+        runHeldReleases(in: context)
+
+        XCTAssertFalse(context.engine.isRunning)
+        XCTAssertEqual(context.player.playbackProgress, 0.25, accuracy: 0.000_001)
+    }
+
     func testAReleaseScheduledBeforeLaterSpeechDoesNotCutThatSpeechOff() {
         // WHY: A release is judged when it runs. One left over from an earlier Pause can run just
         // after later speech ended, when nothing is playing but its last sound is still on its way.
