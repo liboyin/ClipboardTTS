@@ -18,7 +18,8 @@ import tempfile
 # No Git variable of the caller is passed on: GIT_DIR or GIT_INDEX_FILE, as a hook exports them, would send what a
 # fixture writes to the caller's repository.
 GIT_ENVIRONMENT = {**{name: value for name, value in os.environ.items() if not name.startswith("GIT_")},
-                   "GIT_CONFIG_GLOBAL": os.devnull, "GIT_CONFIG_NOSYSTEM": "1"}
+                   # XDG_CONFIG_HOME holds Git's default ignore and attributes files, which no configuration turns off.
+                   "GIT_CONFIG_GLOBAL": os.devnull, "GIT_CONFIG_NOSYSTEM": "1", "XDG_CONFIG_HOME": os.devnull}
 REPO = pathlib.Path(__file__).resolve().parents[1]
 VERSION = "7.8.9"
 XCODEGEN = '#!/bin/sh\n[ "$1" = generate ] && echo generate >> calls.txt\n'
@@ -182,16 +183,24 @@ def the_commit_is_the_checkout_s_whatever_repository_a_caller_names(root, plain,
     assert case.result.returncode == 0 and f"Commit:  {case.head}\n" in case.result.stdout, case.result.stderr
 
 
-def this_verifier_leaves_a_caller_s_repository_alone(root, _plain, _instrumented):
-    variables = other_repository(root / "caller")
+def this_verifier_neither_writes_nor_reads_a_caller_s_git_state(root, _plain, _instrumented):
+    # This caller's home directory signs every commit with a program that fails, and ignores the project file, so a
+    # fixture that read either would fail. Git finds the ignore file there with or without XDG_CONFIG_HOME.
+    home = root / "home"
+    (home / ".config/git").mkdir(parents=True)
+    (home / ".config/git/ignore").write_text("project.yml\n")
+    (home / ".gitconfig").write_text("[commit]\n\tgpgsign = true\n[gpg]\n\tprogram = /usr/bin/false\n")
+    variables = {**other_repository(root / "caller"), "HOME": str(home)}
 
     def state():
         return git(root / "caller", "rev-parse", "HEAD"), (root / "caller/.git/index").read_bytes()
 
     before = state()
-    result = run(sys.executable, __file__, "a_sound_app_is_archived_whole", env={**os.environ, **variables})
-    assert state() == before, "a fixture was written to the caller's repository"
-    assert (result.returncode, result.stdout) == (0, "1/1 packaging cases passed\n"), result.stdout + result.stderr
+    for settings in ("", str(home / ".config")):
+        result = run(sys.executable, __file__, "a_sound_app_is_archived_whole",
+                     env={**os.environ, **variables, "XDG_CONFIG_HOME": settings})
+        assert state() == before, "a fixture was written to the caller's repository"
+        assert (result.returncode, result.stdout) == (0, "1/1 packaging cases passed\n"), result.stdout + result.stderr
 
 
 def sources_outside_their_own_checkout_name_no_commit(root, plain, _instrumented):
@@ -255,7 +264,7 @@ def nothing_of_an_earlier_run_survives(root, plain, _instrumented):
 CASES = [a_sound_app_is_archived_whole, an_app_with_another_version_is_refused, an_app_without_a_version_is_refused,
          an_app_that_names_another_commit_is_refused, a_checkout_with_changes_is_named_as_modified,
          files_that_the_build_leaves_out_are_no_change, the_commit_is_the_checkout_s_whatever_repository_a_caller_names,
-         this_verifier_leaves_a_caller_s_repository_alone, sources_outside_their_own_checkout_name_no_commit, an_instrumented_program_is_refused, an_app_changed_after_signing_is_refused,
+         this_verifier_neither_writes_nor_reads_a_caller_s_git_state, sources_outside_their_own_checkout_name_no_commit, an_instrumented_program_is_refused, an_app_changed_after_signing_is_refused,
          an_app_that_its_archive_spoils_is_refused, an_app_without_a_program_is_refused,
          a_project_without_one_version_is_refused_before_a_build, nothing_of_an_earlier_run_survives]
 
