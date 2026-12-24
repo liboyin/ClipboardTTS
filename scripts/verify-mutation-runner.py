@@ -15,7 +15,8 @@ description, as in classify/a_passing_run_survives, and any other case is its fu
 cases to run only those, in the suite's order, or none to run them all; --list prints the names a
 run would take instead of running them, and an unknown name refuses the run with exit 2, as does
 running cases under Python's optimization, which removes the assertions they check with. A run
-exits 1 if any case it ran failed. However a case ends, cleanup stops its processes and confirms them
+exits 1 if any case it ran failed. The cases mostly wait, so a run splits them over --jobs processes
+of this script, 4 by default. However a case ends, cleanup stops its processes and confirms them
 gone before removing its directory; an unconfirmed process fails the case. If cleanup cannot finish,
 the failure explicitly reports unconfirmed processes and retains their ledger for recovery.
 """
@@ -2190,6 +2191,45 @@ def run_case(name, check):
     return failure
 
 
+def run_shares(names, jobs, command):
+    """Runs the named cases in up to jobs processes started by command, and returns the exit code of the whole run.
+
+    A share gets a process of its own because cases change what a process shares, such as its environment and its
+    signal handlers. A share passes only if its process exits 0 and its last line counts every case it was given, so
+    one that crashed or ran fewer cases fails the run. A Ctrl-C reaches every share from the terminal; it is raised
+    here only after they have all ended, so that none is still cleaning up when this process is gone.
+    """
+    shares, interrupted, passed, failed = [], False, 0, False
+    with contextlib.ExitStack() as outputs:
+        for index in range(min(jobs, len(names))):
+            output = outputs.enter_context(tempfile.TemporaryFile())
+            share = names[index::jobs]
+            shares.append((share, output, subprocess.Popen([*command, *share], stdout=output)))
+        for _, _, process in shares:
+            while process.poll() is None:
+                try:
+                    process.wait()
+                except KeyboardInterrupt:
+                    interrupted = True
+        if interrupted:
+            raise KeyboardInterrupt
+        for share, output, process in shares:
+            output.seek(0)
+            *report, count = output.read().decode(errors="replace").rstrip("\n").split("\n")
+            for line in report:
+                print(line)
+            counted = re.fullmatch(r"([0-9]+)/([0-9]+) cases passed", count)
+            if counted and int(counted[2]) == len(share):
+                passed += int(counted[1])
+            if process.returncode or not counted or counted[1] != counted[2] or int(counted[2]) != len(share):
+                failed = True
+                if not counted or int(counted[2]) != len(share) or (counted[1] == counted[2]):
+                    print(f"FAIL a share of {len(share)} cases exited {process.returncode} reporting {count!r}: "
+                          f"{', '.join(share)}")
+    print(f"{passed}/{len(names)} cases passed")
+    return 1 if failed else 0
+
+
 def main(argv=None, cases=None):
     """Runs the named cases, or every case when none is named, and exits 1 if any fails.
 
@@ -2202,7 +2242,13 @@ def main(argv=None, cases=None):
     parser = argparse.ArgumentParser(description=__doc__.split("\n\n")[0])
     parser.add_argument("names", nargs="*", metavar="NAME", help="run only these cases, in the suite's order")
     parser.add_argument("--list", action="store_true", help="print the selected cases' names instead of running them")
+    parser.add_argument("--jobs", type=int, default=4, metavar="N",
+                        help="split the cases over up to this many processes (default %(default)d)")
     args = parser.parse_args(argv)
+    if args.jobs < 1:
+        print("error: --jobs must be at least 1", file=sys.stderr)
+        return 2
+    in_process = cases is not None or args.jobs == 1  # another process could not see replaced cases
     cases = CASES if cases is None else cases
     unknown = set(args.names) - {name for name, _ in cases}
     if unknown:
@@ -2229,6 +2275,9 @@ def main(argv=None, cases=None):
         print("error: Python's optimization (-O or PYTHONOPTIMIZE) removes the assertions every case checks with",
               file=sys.stderr)
         return 2
+    if not in_process and len(selected) > 1:
+        return run_shares([name for name, _ in selected], args.jobs,
+                          [sys.executable, str(pathlib.Path(__file__).resolve()), "--jobs", "1"])
     # Fixture repositories must not depend on the developer's Git configuration, such as commit signing or hooks.
     os.environ.update(GIT_CONFIG_GLOBAL=os.devnull, GIT_CONFIG_NOSYSTEM="1")
     failures = [failure for failure in (run_case(name, check) for name, check in selected) if failure]
@@ -2317,6 +2366,75 @@ def listing_prints_the_selected_names_without_running_any(_root):
     assert run_main(["--list", "crashes-c", "group/fails-b"], cases) == (0, "group/fails-b\ncrashes-c\n", ""), ran
     assert run_main(["--list", "nope"], cases) == (2, "", "error: unknown cases: nope\n"), ran
     assert ran == [], ran
+
+
+def share_command(root, body):
+    """A stand-in for one share's process: a script that is given the share's names."""
+    script = root / "share.py"
+    script.write_text("import os, pathlib, signal, sys, time\nnames = sys.argv[1:]\n" + body)
+    return [sys.executable, str(script)]
+
+
+def run_shares_quietly(names, jobs, command):
+    stdout = io.StringIO()
+    with contextlib.redirect_stdout(stdout):
+        code = run_shares(names, jobs, command)
+    return code, stdout.getvalue()
+
+
+@case
+def shares_run_every_case_once_and_add_up(root):
+    log = root / "ran.txt"
+    command = share_command(root, f"with open({str(log)!r}, 'a') as f:\n    f.write(' '.join(names) + '\\n')\n"
+                                  "print(f'{len(names)}/{len(names)} cases passed')\n")
+    assert run_shares_quietly(["a", "b", "c", "d", "e"], 2, command) == (0, "5/5 cases passed\n")
+    assert sorted(log.read_text().splitlines()) == ["a c e", "b d"], log.read_text()
+    log.unlink()
+    assert run_shares_quietly(["a", "b"], 4, command) == (0, "2/2 cases passed\n"), "no share may be left without a case"
+    assert sorted(log.read_text().splitlines()) == ["a", "b"], log.read_text()
+
+
+@case
+def a_share_that_fails_or_does_not_account_for_its_cases_fails_the_run(root):
+    for body, reported in (
+            ("print('FAIL b: AssertionError: b failed')\nprint('0/1 cases passed')\nsys.exit(1)\n",
+             "FAIL b: AssertionError: b failed\n1/2 cases passed\n"),
+            ("sys.exit(0)\n", "FAIL a share of 1 cases exited 0 reporting '': b\n1/2 cases passed\n"),
+            ("print('0/0 cases passed')\n",
+             "FAIL a share of 1 cases exited 0 reporting '0/0 cases passed': b\n1/2 cases passed\n"),
+            ("print('1/1 cases passed')\nsys.stdout.flush()\nos.kill(os.getpid(), signal.SIGKILL)\n",
+             "FAIL a share of 1 cases exited -9 reporting '1/1 cases passed': b\n2/2 cases passed\n")):
+        command = share_command(root, "if names == ['a']:\n    print('1/1 cases passed')\n    sys.exit(0)\n" + body)
+        assert run_shares_quietly(["a", "b"], 2, command) == (1, reported), body
+
+
+@case
+def an_interrupted_run_waits_for_every_share(root):
+    # The first share interrupts its parent and then takes a moment to clean up, as a real one does.
+    command = share_command(root, "if names == ['a']:\n    os.kill(os.getppid(), signal.SIGINT)\n"
+                                  "time.sleep(0.5)\n"
+                                  f"(pathlib.Path({str(root)!r}) / f'cleaned-{{names[0]}}').write_text('')\n")
+    before = signal.signal(signal.SIGINT, signal.default_int_handler)
+    try:
+        try:
+            outcome = run_shares_quietly(["a", "b"], 2, command)
+        except KeyboardInterrupt:
+            outcome = "interrupted"
+        cleaned = sorted(path.name for path in root.glob("cleaned-*"))
+    finally:
+        signal.signal(signal.SIGINT, before)
+    assert (outcome, cleaned) == ("interrupted", ["cleaned-a", "cleaned-b"]), (outcome, cleaned)
+
+
+@case
+def the_verifier_splits_its_own_run_and_refuses_no_jobs(_root):
+    names = ["classify/a_passing_run_survives", "every_case_has_a_distinct_name_that_selects_it_alone"]
+    command = [sys.executable, str(pathlib.Path(__file__).resolve())]
+    for jobs in ("1", "2"):
+        result = subprocess.run([*command, "--jobs", jobs, *names], capture_output=True, text=True, timeout=60)
+        assert (result.returncode, result.stdout, result.stderr) == (0, "2/2 cases passed\n", ""), (jobs, result)
+    result = subprocess.run([*command, "--jobs", "0", *names], capture_output=True, text=True, timeout=60)
+    assert (result.returncode, result.stdout) == (2, "") and "--jobs must be at least 1" in result.stderr, result
 
 
 @case
