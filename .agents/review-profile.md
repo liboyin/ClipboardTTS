@@ -23,7 +23,7 @@ Classify findings against realistic use of this project:
 
 - A scratch copy does not isolate settings, services or host data. The safety rules of [AGENTS.md](../AGENTS.md#safety) apply to every scratch run.
 - An invalid endpoint, a synthetic credential or a temporary configuration does not prevent a network attempt or an access to macOS state.
-- Preserve the test-owned startup, defaults, secret stores, pasteboard readers, network routing, audio scheduling and teardown. [DESIGN Test Harness](../DESIGN.md#test-harness) describes them.
+- Preserve the test-owned startup, defaults, secret stores, pasteboard readers, network routing, audio scheduling and teardown. [The test harness](../tests/HARNESS.md) describes them.
 - [README Isolation](../README.md#isolation) prohibits a mutant that weakens test isolation, and it states the disposition. Do not replace that disposition with ad hoc guards in the scratch copy.
 
 ## Scratch runner

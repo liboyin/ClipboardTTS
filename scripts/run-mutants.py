@@ -1,14 +1,17 @@
 #!/usr/bin/env python3
 """Runs mutation evidence for this repository in an isolated scratch copy.
 
-A spec names mutants as exact text replacements. The runner builds one scratch copy of the
-current target state, runs an unmutated control, then applies each mutant in turn, runs the
-selected tests, restores the copy, and classifies the run from its log by the failing tests it
-names. Exit codes and XCTest's summary lines are not verdicts: a mutant that fails to compile
-also exits non-zero, and an over-fulfilled expectation aborts the runner with "Executed 0
-tests" after an assertion has already failed.
+A spec names mutants as exact text replacements. The runner builds one scratch copy of the current
+target state, runs an unmutated control, then applies each mutant in turn, runs the selected tests,
+restores the copy, and classifies the run from its log by the failing tests it names. Exit codes and
+XCTest's summary lines are not verdicts: a mutant that fails to compile also exits non-zero, and an
+over-fulfilled expectation aborts the runner with "Executed 0 tests" after an assertion has already
+failed.
 
-Spec (JSON):
+The runner adds no isolation of its own. README's Isolation section says which mutants must not run
+through it. The docstrings and comments of the functions named below give the reason for each rule.
+
+SPEC (JSON)
     {
       "tests": ["ClipboardTTSAppTests/SomeSuite"],
       "untracked": ["tests/NewFile.swift"],
@@ -18,25 +21,89 @@ Spec (JSON):
       ]
     }
 
-The tests and untracked lists are optional; tests defaults to the whole bundle.
+    tests       Suites or cases to run. Without it, the whole test bundle runs.
+    untracked   Untracked files that belong to the candidate. Each must be a regular, unignored file,
+                not a symlink.
+    name        Becomes a log file name: letters, digits, '.', '_' and '-', starting with a letter or a
+                digit, unique regardless of case, and not "control", which names the unmutated run's log.
+    path        Relative, inside the scratch copy, and naming a file of the target state.
+    old         Not empty, and matching exactly once where the edit applies. Edits apply in order.
 
-Usage:
-    scripts/run-mutants.py SPEC.json --out DIR [--only NAME ...] [--test-deadline SECONDS]
+    A malformed spec, an unknown key, and text holding a NUL or invalid Unicode are refused before any
+    build, as are a spec that cannot be read and a DIR that cannot be created.
 
-DIR must lie outside the repository, must not contain it, and must be new, empty, or one this
-runner created. The copy, derived data, per-mutant logs, and a results.json are written there, and
-the copy stays for inspection. results.json records whether the run completed, its exit code,
-HEAD, digests of the spec and of the copied target state, the deadlines it ran under, the control's
-verdict, and each finished mutant's result, an unjudged one included; a run refused before its
-control writes none. Exit 0 means every mutant received a verdict, whatever it was; 1 means a mutant
-got no verdict, from a run cut short or a failure naming no test, or ran no test for some selector, or
-that the runner raised an exception it does not expect, which ends it with a traceback; 2 means the
-runner refused the run or was interrupted by SIGINT or SIGTERM once the control began.
-Either signal before then ends the runner by that signal, before any mutant is applied; any other
-signal, such as SIGHUP, ends it at once and can leave the copy mutated until the next run rebuilds
-it. A test run, build included, still going after --test-deadline seconds (default 1800) is stopped
-and gets no verdict, and the next mutant runs; XcodeGen or uname still going after 60 seconds is
-killed and stops the run with exit 2.
+DIR (--out)
+    Must lie outside the repository, must not contain it, and must be new, empty, or one this runner
+    created. The copy, derived data, logs and results.json are written there, and the copy stays for
+    inspection. A second run on a DIR in use is refused before anything in it is deleted, and so is a
+    symlink among the children the runner owns. The previous results.json and logs are removed before
+    the spec is read (claim_output).
+
+WHAT A RUN TESTS
+    The copy holds every indexed path as the working tree holds it, whatever HEAD, an export attribute
+    or an assume-unchanged flag says, plus the named untracked files. A path beneath a working-tree
+    symlink is left out rather than followed. An indexed path that the working tree holds as a
+    directory, such as a submodule, is refused (build_copy).
+
+    The control must pass, and every selector must run at least one test that is not skipped. Project
+    generation must leave every edit target as the edit left it. That also catches a tracked file that
+    is generated, such as Sources/Info.plist, whose generator input is what to mutate (run_tests).
+
+    After each mutant the runner restores the original bytes, generates the project again, and verifies
+    the restored files. If that generation fails, the run stops with exit 2 and no verdict for that
+    mutant. If writing a mutant's edits fails, as on a read-only file or a full disk, the runner first
+    restores whatever it wrote and then stops the same way.
+
+INTERRUPTS AND DEADLINES
+    Once the control begins, SIGINT and SIGTERM, a terminal's Ctrl-C included, stop the running test
+    tool and let restoration finish before the runner exits. Before then, either ends the runner by that
+    signal, before any mutant is applied. Any other signal, such as SIGHUP, ends the runner at once and
+    can leave the copy mutated until the next run rebuilds it (run_shielded, Interrupts).
+
+    A test run, build included, still going at --test-deadline is presumed hung and stopped. It gets
+    NO-VERDICT whatever its log holds, with a detail naming the deadline. A stopped control refuses the
+    run; otherwise the next mutant runs. The log shows the test that was running. To tell a slow run
+    from a hang, rerun that mutant with --only and a longer deadline (TEST_DEADLINE).
+
+    XcodeGen and uname get 60 seconds each. One still going then is killed with every process in its
+    session, and the run stops with exit 2, as it does when one fails. If the error adds that not every
+    process in its session could be confirmed stopped, check for leftovers.
+
+    xcodebuild's own test timeouts stay off, because they bound a test but not a build, a launch, or
+    xcodebuild itself. A scheme or test plan that enables them makes a test past its allowance read as
+    KILLED by that test.
+
+VERDICTS (from the log's last standalone terminal marker; classify)
+    KILLED          Names every test a failed run reports failing, in an "error: -[...]" line or in the
+                    "Failing tests:" summary directly above the final marker. That summary alone names a
+                    test that crashed, exited, or exceeded an enabled execution allowance (D23).
+    SURVIVED        The run succeeded with at least one test executed and not skipped.
+    NO-TESTS        The run succeeded without executing any test, or any for one of the selectors.
+    BUILD-FAILED    The build or strict SwiftLint failed.
+    FAILED-UNNAMED  A finished failure that names no test, such as a crash in a suite's class-level
+                    setUp or tearDown. Its mutant is unjudged.
+    NO-VERDICT      No terminal marker, or a run its deadline stopped. Its mutant is unjudged.
+
+    Logs are read as UTF-8, with each byte that is not UTF-8 replaced by U+FFFD (read_log). Output that
+    the runner reads as text, such as Git's paths, is decoded as UTF-8 whatever the locale, so a
+    repository path outside ASCII is found under any locale. A verdict line escapes the characters that
+    the locale's encoding cannot carry; results.json keeps the exact test name.
+
+EXIT CODES
+    0   Every mutant received a verdict. This does not mean that every mutant was killed.
+    1   A mutant was unjudged or ran no test for some selector, or the runner raised an exception it
+        does not expect, which ends it with a traceback.
+    2   The runner refused the run, or was interrupted by SIGINT or SIGTERM once the control began. A
+        failed tool's own error output follows the refusal.
+
+RESULTS
+    results.json records whether the run completed, its exit code and any error, HEAD, the selectors and
+    the selected mutants, the deadlines, the control's verdict, and each finished mutant's result, an
+    unjudged one included. Its SHA-256 digests cover the spec's bytes and the copied target state before
+    generation, so the file alone identifies its evidence. Inspect it together with each mutant's log.
+
+    It is written however the runner ends once the control has begun, except by a signal the runner does
+    not handle. A run refused before its control writes none.
 """
 
 import argparse
@@ -577,10 +644,12 @@ class Interrupts:
 
 
 def main(argv=None):
-    parser = argparse.ArgumentParser(description=__doc__.split("\n\n")[0])
-    parser.add_argument("spec")
-    parser.add_argument("--out", required=True)
-    parser.add_argument("--only", nargs="+", default=None)
+    summary, details = __doc__.split("\n\n", 1)
+    parser = argparse.ArgumentParser(description=summary, epilog=details,
+                                     formatter_class=argparse.RawDescriptionHelpFormatter)
+    parser.add_argument("spec", help="the JSON file that names the mutants")
+    parser.add_argument("--out", required=True, metavar="DIR", help="the directory for the copy, the logs and the results")
+    parser.add_argument("--only", nargs="+", default=None, metavar="NAME", help="run only these mutants")
     parser.add_argument("--test-deadline", type=positive_seconds, default=TEST_DEADLINE, metavar="SECONDS",
                         help="stop a test run, build included, still going after this long (default %(default)g)")
     parser.add_argument("--xcodebuild", default="xcodebuild", help=argparse.SUPPRESS)

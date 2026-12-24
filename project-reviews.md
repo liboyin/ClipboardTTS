@@ -46,12 +46,12 @@ The main agent (Claude) reviewed the whole repository at `6d80973`, at the user'
 
 Environment: Apple silicon, macOS 27.3.1, Xcode 27.3 (27C47). The gates passed with 462 tests and 97.34% coverage. The same tests passed under Thread Sanitizer without a report. The review sampled the tests, the verifier of the mutation runner and the closed records. It performed no live provider run, VoiceOver session or hardware switch.
 
-These items wait for the user's disposition:
+The review also raised one Nit and three proposals. The user accepted all of them on 2026-12-24 (D50):
 
-- **Nit:** DESIGN's section on menu tests calls `AppKitMenuAlertPresenter` the one production type that the suite never executes. The coverage gate excludes four adapters. The first line of `.swiftlint.yml` cites wording that AGENTS.md no longer has.
-- **Proposal:** close NB51 (silent realtime responses) as accepted, because ordinary prose showed no silent stretch and DESIGN states the limitation.
-- **Proposal:** narrow S10 (verifier size) to parallel cases in `scripts/verify-mutation-runner.py`. Four shares of its 156 cases took 31 s together, and one run of all cases takes about 99 s.
-- **Proposal:** move DESIGN's Test Harness section beside the test conventions, and most of README's Mutation Testing section into the help text of the runner.
+- **Nit:** DESIGN's section on menu tests called `AppKitMenuAlertPresenter` the one production type that the suite never executes, although the coverage gate excludes four adapters. The first line of `.swiftlint.yml` cited wording that AGENTS.md no longer had. Both are fixed in [T14](tasks/closed/T14.md).
+- **Proposal:** close [NB51](tasks/closed/NB51.md) (silent realtime responses) as accepted, because ordinary prose showed no silent stretch and DESIGN states the limitation. Done.
+- **Proposal:** narrow [S10](tasks/closed/S10.md) (verifier size) to parallel cases. Done.
+- **Proposal:** move DESIGN's Test Harness section beside the test conventions, and most of README's Mutation Testing section into the help text of the runner. Done in [T14](tasks/closed/T14.md).
 
 ## Task IDs
 

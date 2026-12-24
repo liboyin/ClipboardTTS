@@ -10,12 +10,12 @@ This file owns the conventions for the tests of this project. [WORKFLOW.md](../W
 
 ## Shared test support
 
-[DESIGN Test Harness](../DESIGN.md#test-harness) describes the support that tests share:
+[HARNESS.md](HARNESS.md) describes the support that tests share:
 
-- [Hosted startup](../DESIGN.md#hosted-startup) and [settings storage](../DESIGN.md#settings-storage).
-- [Network routing and its lifecycle](../DESIGN.md#network-routing-and-lifecycle).
-- [Terminal-state assertions](../DESIGN.md#terminal-state-assertions), and [ordering and cross-thread state](../DESIGN.md#ordering-and-cross-thread-state).
-- [Hosted views](../DESIGN.md#hosted-views), and [audio players and menu tests](../DESIGN.md#audio-players-and-menu-tests).
+- [Hosted startup](HARNESS.md#hosted-startup) and [settings storage](HARNESS.md#settings-storage).
+- [Network routing and its lifecycle](HARNESS.md#network-routing-and-lifecycle).
+- [Terminal-state assertions](HARNESS.md#terminal-state-assertions), and [ordering and cross-thread state](HARNESS.md#ordering-and-cross-thread-state).
+- [Hosted views](HARNESS.md#hosted-views), and [audio players and menu tests](HARNESS.md#audio-players-and-menu-tests).
 
 ## Owned state
 

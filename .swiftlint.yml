@@ -1,4 +1,4 @@
-# SwiftLint configuration — the "static analysis" gate referenced in AGENTS.md.
+# SwiftLint configuration. Every build runs it as a strict gate; AGENTS.md lists the gates.
 # Run `swiftlint` to report, `swiftlint --fix` to autocorrect, `swiftlint --strict`
 # to treat any remaining violation as a failure (used as the pass/fail gate).
 

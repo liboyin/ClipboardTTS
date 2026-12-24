@@ -18,7 +18,9 @@ running cases under Python's optimization, which removes the assertions they che
 exits 1 if any case it ran failed. The cases mostly wait, so a run splits them over --jobs processes
 of this script, 4 by default. However a case ends, cleanup stops its processes and confirms them
 gone before removing its directory; an unconfirmed process fails the case. If cleanup cannot finish,
-the failure explicitly reports unconfirmed processes and retains their ledger for recovery.
+the failure explicitly reports unconfirmed processes and retains their ledger for recovery: inspect
+that ledger, and stop any remaining owned processes before removing it. A Ctrl-C during cleanup waits
+for it to finish.
 """
 
 import argparse
@@ -2239,7 +2241,9 @@ def main(argv=None, cases=None):
     pass having checked less than it claims. So does running cases under Python's optimization, which
     removes the assertions they check with; listing them is still allowed.
     """
-    parser = argparse.ArgumentParser(description=__doc__.split("\n\n")[0])
+    summary, details = __doc__.split("\n\n", 1)
+    parser = argparse.ArgumentParser(description=summary, epilog=details,
+                                     formatter_class=argparse.RawDescriptionHelpFormatter)
     parser.add_argument("names", nargs="*", metavar="NAME", help="run only these cases, in the suite's order")
     parser.add_argument("--list", action="store_true", help="print the selected cases' names instead of running them")
     parser.add_argument("--jobs", type=int, default=4, metavar="N",

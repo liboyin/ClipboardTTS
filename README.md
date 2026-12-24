@@ -4,7 +4,7 @@
 
 Native macOS menu bar app (Swift/SwiftUI, macOS 14+) that reads clipboard text aloud through OpenAI's Realtime API, an OpenAI-compatible TTS endpoint, or Google Gemini's own streaming speech endpoint. No external Swift dependencies; uses only Apple frameworks (AVAudioEngine, URLSession, NSPasteboard).
 
-[DESIGN.md](DESIGN.md) describes the product requirements, architecture, design assumptions, and test-harness rules. [tests/README.md](tests/README.md) describes how tests are written, and [tasks/](tasks/) holds the open tasks and the completion records.
+[DESIGN.md](DESIGN.md) describes the product requirements, the architecture and the design assumptions. [tests/README.md](tests/README.md) describes how tests are written, and [tests/HARNESS.md](tests/HARNESS.md) the support that they share. [tasks/](tasks/) holds the open tasks and the completion records.
 
 ## Requirements
 
@@ -84,18 +84,17 @@ The repository holds a copy of a release of `agent-workflow-common`: [WORKFLOW.m
 
 The runner adds no isolation of its own.
 
-- A mutant that weakens the tests' own [isolation](DESIGN.md#test-harness) must not run through the runner as it stands. That isolation is the hosted startup graph, the secret store, the preference domain and network routing.
+- A mutant that weakens the tests' own [isolation](tests/HARNESS.md) must not run through the runner as it stands. That isolation is the hosted startup graph, the secret store, the preference domain and network routing.
 - Record that category as not applicable for that reason, unless the user approves an isolation for it.
 - For network routing, D24 in [DESIGN](DESIGN.md#accepted-decisions) approves one. Every request that the selected tests issue targets a loopback literal, and the main agent inspects the spec and its selectors first.
 
 ### Run mutations
 
-Mutation evidence for code under XCTest runs through `scripts/run-mutants.py SPEC.json --out DIR`. The spec supplies exact text replacements in order. The optional `tests` selects suites or cases, and the optional `untracked` names in-scope untracked files. For example:
+Mutation evidence for code under XCTest runs through `scripts/run-mutants.py SPEC.json --out DIR`, where `DIR` lies outside the repository. The spec names exact text replacements. For example:
 
 ```json
 {
   "tests": ["ClipboardTTSAppTests/SomeSuite"],
-  "untracked": ["tests/NewFile.swift"],
   "mutants": [
     {"name": "revert-guard", "edits": [
       {"path": "Sources/X.swift", "old": "exact text", "new": "replacement"}
@@ -104,66 +103,15 @@ Mutation evidence for code under XCTest runs through `scripts/run-mutants.py SPE
 }
 ```
 
-Replace the example paths and text with the candidate's actual inputs. Omit `tests` to run the whole test bundle and `untracked` when no untracked files belong to the candidate. `--only NAME ...` restricts execution to named mutants, and `--test-deadline SECONDS` replaces the default 30-minute deadline on each test run. [run-mutants.py](scripts/run-mutants.py)'s module docstring states the runner's contract, and its function docstrings and comments give the reasons for each rule below.
-
-### Inputs
-
-Names become log filenames: letters, digits, `.`, `_`, and `-`, starting with a letter or digit, unique regardless of case, and not `control`, which names the unmutated run's log. Paths must be relative, stay inside the scratch copy, and identify files in the target state. Named untracked files must be regular, unignored files, not symlinks. Every edit's nonempty old text must match exactly once where that edit applies. Malformed specs, unknown keys, and text containing NUL or invalid Unicode are refused before building, as are a spec that cannot be read and a `DIR` that cannot be created.
-
-`DIR` must be outside the repository, must not contain it, and must be new, empty, or marked as owned by the runner. A second run on the same `DIR` is refused before anything in it is deleted, and so are symlinked output children; the previous `results.json` and logs are removed before the spec is read ([claim_output](scripts/run-mutants.py)).
-
-### What a run tests
-
-The scratch copy uses indexed paths as the working tree holds them, whatever `HEAD`, an export attribute, or an assume-unchanged flag says, plus the named untracked files. Paths beneath a working-tree symlink are omitted rather than followed; an indexed path the working tree holds as a directory, such as a submodule, is refused ([build_copy](scripts/run-mutants.py)).
-
-The unmutated control must pass, and every selector must run at least one test that is not skipped. Generation must preserve all edit targets before tests launch; this also catches tracked generated files such as `Sources/Info.plist`, whose generator input should be mutated instead ([run_tests](scripts/run-mutants.py)).
-
-After each mutant the runner restores original bytes, regenerates the project, and verifies the restored edit targets. If regeneration fails, the run stops with exit 2 and no verdict for that mutant. If writing a mutant's edits fails (a read-only file or a full disk, for example), the runner restores whatever it wrote before stopping with the same exit code and no verdict for that mutant.
-
-### Interrupts and deadlines
-
-Once the control begins, SIGINT and SIGTERM, including a terminal's Ctrl-C, stop the running test tool and let restoration finish before the runner exits; before then, either ends the runner before any mutant is applied. Any other signal, such as SIGHUP, ends the runner at once and can leave the copy mutated until the next run rebuilds it ([run_shielded](scripts/run-mutants.py) and [Interrupts](scripts/run-mutants.py) explain the process-group handling).
-
-A test run, build included, still going at its deadline is presumed hung and stopped ([run_tests](scripts/run-mutants.py); [TEST_DEADLINE](scripts/run-mutants.py) records how the 30-minute default was sized). That run is `NO-VERDICT` whatever its log holds, with a detail naming the deadline, so its mutant is unjudged, a stopped control refuses the run, and otherwise the next mutant runs. Its log shows the test that was running; to tell a slow run from a hang, rerun that mutant with `--only` and a longer deadline. XcodeGen and `uname` get 60 s each: one still going then is killed with every process in its session, and the run stops with exit 2, as it does when one fails. If the error adds that not every process in its session could be confirmed stopped, check for leftovers.
-
-`xcodebuild`'s own test timeouts stay off, because they bound a test but not a build, a launch, or `xcodebuild` itself; a scheme or test plan that enables them makes a test past its allowance read as `KILLED` by that test, which Xcode's `Failing tests:` summary names.
-
-### Verdicts, exit codes, and results
-
-Verdicts come from the log's last standalone terminal marker ([classify](scripts/run-mutants.py)):
-
-- `KILLED` names every test a failed run reports failing, in an `error: -[…]` line or in the `Failing tests:` summary Xcode prints directly above the final marker, which alone names a test that crashed, exited, or exceeded an enabled execution allowance (D23).
-- `SURVIVED` requires success with at least one test executed and not skipped.
-- `NO-TESTS` means success without executing any test, or without executing one for every selector.
-- `BUILD-FAILED` identifies a build or strict SwiftLint failure.
-- `FAILED-UNNAMED` means a finished failure that names no test, such as a crash in a suite's class-level `setUp` or `tearDown`, and leaves its mutant unjudged.
-- `NO-VERDICT` means no terminal marker, or a run its deadline stopped.
-
-Test logs are read as UTF-8 with undecodable bytes replaced by U+FFFD ([read_log](scripts/run-mutants.py)). Tool output the runner reads as text, such as Git's paths and the host architecture, is captured as bytes and decoded as UTF-8 whatever the locale, so a repository path outside ASCII is found under any locale, and a failed tool's stderr gets the same replacement ([describe](scripts/run-mutants.py); [NB64](tasks/closed/NB64.md)).
-
-The [runner entry point](scripts/run-mutants.py) (`__main__`) configures stdout to escape characters the locale's encoding cannot carry, so printing a verdict line does not fail for that reason. `results.json` keeps the exact test name.
-
-| Exit | Meaning |
-|---|---|
-| 0 | All mutants received a verdict; this does not mean all were killed. |
-| 1 | A mutant was unjudged (`NO-VERDICT` or `FAILED-UNNAMED`), ran no tests, or the runner raised an unexpected exception. |
-| 2 | The runner refused the run or handled an interruption. A failed tool's own error output follows the refusal. |
-
-An unexpected exception is surfaced with Python's traceback. In that case, `results.json` exists only if the control had begun and records an incomplete run with the error.
-
-Once the control begins, `results.json` is written however the runner ends, except by a signal it does not handle, such as SIGHUP, which can leave none. It records what the [run-mutants.py module docstring](scripts/run-mutants.py) lists, plus any error, the selectors, and the selected mutants; its digests are SHA-256, of the spec's bytes and of the copied target state before generation, so the file alone identifies its evidence. Inspect it and the per-mutant logs in `DIR`; the scratch copy remains for inspection.
+- `scripts/run-mutants.py --help` owns the reference: the spec, what a run tests, interrupts and deadlines, the verdicts, the exit codes and `results.json`.
+- Exit 0 means that every mutant received a verdict, not that every mutant was killed. Read `results.json` and each mutant's log.
+- Several runs can share one spec at the same time through `--only`, each with its own `DIR`.
 
 ### Verifying the runner
 
-`scripts/verify-mutation-runner.py` verifies the runner without Xcode. Run it whenever the runner changes. The [verify-mutation-runner.py module docstring](scripts/verify-mutation-runner.py) describes the cases.
+`scripts/verify-mutation-runner.py` verifies the runner without Xcode, in about half a minute. Run it whenever the runner changes. Its `--help` lists the options, and its module docstring describes the cases and what their cleanup guarantees.
 
-- `--list` prints each case's stable name. With no argument it runs every case.
-- Naming cases runs only those, as in `scripts/verify-mutation-runner.py classify/a_passing_run_survives verdicts_and_restore`. A full run takes about 100 s and mostly waits, so shares of the list can run at the same time.
-- An unknown name refuses the run with exit 2, as does running cases under Python's optimization (`-O` or `PYTHONOPTIMIZE`). A run with a failing case exits 1.
-- Cleanup stops every stand-in process that a case started, and it fails the case for one not confirmed gone within 5 seconds. If the run was interrupted, it names that process on stderr instead ([owned_processes](scripts/verify-mutation-runner.py)).
-- If cleanup cannot finish, it retains the case's pid ledger, reports its location and the original error, and marks its processes as unconfirmed. Inspect that ledger and stop any remaining owned processes before you remove it.
-- A Ctrl-C during cleanup waits for it to finish.
-- Tooling scripts are mutated against their own verifiers rather than this XCTest runner.
+Tooling scripts are mutated against their own verifiers, not through this XCTest runner.
 
 ## Local Kokoro Server
 

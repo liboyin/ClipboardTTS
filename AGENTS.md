@@ -16,9 +16,10 @@ The sections below add what is specific to this project. Each one is a heading, 
 
 ## Documents
 
-[DESIGN.md](DESIGN.md) owns the product requirements, the architecture, the concurrency rules, the test-harness design and the user's accepted decisions.
+[DESIGN.md](DESIGN.md) owns the product requirements, the architecture, the concurrency rules and the user's accepted decisions.
 
 - [README.md](README.md) owns the procedures to install, build, test, run mutants, package and operate.
+- [tests/HARNESS.md](tests/HARNESS.md) owns the design of the support that tests share. Read it before you write or change a test.
 - [project-reviews.md](project-reviews.md) owns the provenance of the review findings and of the task IDs. It is a historical record.
 - New or changed non-test Swift declarations use documentation comments (`///`) as their docstrings.
 - A new task takes the next unused `T` number. The IDs with the prefix `B`, `NB`, `N` or `S` predate this rule and are never renamed ([D41](DESIGN.md#accepted-decisions)).
