@@ -346,6 +346,7 @@ These choices do not need to be asked again. Validate exact implementation detai
 | D48 | The coverage threshold is the 90% that the shared workflow recommends, for each gated source and for all of them together. This supersedes D15 and the 85% of D7. The separate floor for `Sources/Managers/` goes, because a floor for each file already stops the high-coverage views from hiding a regression in a manager. | T9 |
 | D49 | An OpenAI Realtime request that receives no frame for 30 seconds fails with the connection message. The user chose the length. | T12 |
 | D50 | The user accepted three proposals of the 2026-12-24 review. NB51 (silent realtime responses) closes without change. S10 (verifier size) narrows to parallel cases, so no verifier case is retired. The test-harness design and the reference of the mutation runner move out of DESIGN and README, to where test work and mutation work read them. | NB51, S10, T14 |
+| D54 | The hardened runtime (T8) waits. It needs the user's own checks that the Keychain, audio and the Services item still work. | T8 |
 
 ### Constraints that remain in force
 

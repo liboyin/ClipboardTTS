@@ -16,7 +16,7 @@ Until 2026-11-16, one plan file held all of this content. Its other parts moved 
 
 No Blocking finding is open, and no Nit is open. No open task is bounded for implementation.
 
-- T2 to T6 and T8 come from the [2026-11-17 review](../project-reviews.md#full-project-review--2026-11-17). T2, T3, T4 and T8 each wait for a decision of the user.
+- T2 to T6 and T8 come from the [2026-11-17 review](../project-reviews.md#full-project-review--2026-11-17). T2, T3 and T4 each wait for a decision of the user. The user deferred T8 (D54).
 - T13 (seek on a stopped engine) comes from the [2026-12-24 review](../project-reviews.md#full-project-review--2026-12-24). It waits for no decision.
 - T3 (missing key), T2 (empty clipboard) and T4 (failure messages) change what the user sees first. Do them before the others. T3 and T4 share one set of messages.
 - T6 (Gemini endpoint) and T5 (stray whitespace) change the same endpoint builder. Do T6 first. Neither waits for a decision.
@@ -42,7 +42,7 @@ No Blocking finding is open, and no Nit is open. No open task is bounded for imp
 - [T4](open/T4.md) — Non-blocking, needs the user's decision. Three provider failures give a message that the user cannot act on.
 - [T5](open/T5.md) — Non-blocking. Stray whitespace around an endpoint, model, voice or key reaches the provider.
 - [T6](open/T6.md) — Non-blocking simplification. Gemini's endpoint is fixed in DESIGN but caller-supplied in the request path.
-- [T8](open/T8.md) — Non-blocking proposal, needs the user's decision. The packaged app is signed without the hardened runtime.
+- [T8](open/T8.md) — Non-blocking proposal, deferred by the user. The packaged app is signed without the hardened runtime.
 - [T10](open/T10.md) — Non-blocking test gap. No test observes that the app asks the pasteboard for plain text.
 - [T13](open/T13.md) — Non-blocking. A seek does not check for a stopped engine as the underrun resume does.
 - [T16](open/T16.md) — Non-blocking. The packaging script does not check the version of the app that it built, or look for test instrumentation.
