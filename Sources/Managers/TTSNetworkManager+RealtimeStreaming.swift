@@ -146,7 +146,8 @@ extension TTSNetworkManager {
                 activeRequest = nil
                 return .ended(RealtimeEnding(
                     failureMessage: realtimeFailureMessage(endingWith: event,
-                                                           audioByteCount: context.providerAudioByteCount),
+                                                           audioByteCount: context.providerAudioByteCount,
+                                                           refusedHandshakeStatus: connection.refusedHandshakeStatus),
                     requestGeneration: context.requestGeneration,
                     client: context.client
                 ))
@@ -155,28 +156,40 @@ extension TTSNetworkManager {
     }
 
     /// The app-owned message an ending event publishes, or nil when the request finished with
-    /// playable audio. None repeats provider text. A nil event is a connection that ended first.
+    /// playable audio. None repeats provider text. A nil event is a connection that ended first, which
+    /// a server that refused the handshake explains by its status.
     private func realtimeFailureMessage(endingWith event: OpenAIRealtimeSpeech.ServerEvent?,
-                                        audioByteCount: Int) -> String? {
+                                        audioByteCount: Int,
+                                        refusedHandshakeStatus: Int?) -> String? {
         switch event {
         case nil:
-            return Self.unreachableServiceFailure
+            return refusedHandshakeStatus.map { userFacingHTTPError(statusCode: $0) } ?? Self.unreachableServiceFailure
         case .finished?:
             return containsCompletePCMFrame(audioByteCount) ? nil : Self.noPlayableAudioFailure
         case .stoppedEarly?:
             return Self.truncatedResponseFailure
-        case .failed(.authentication)?:
-            return "Authentication failed. Check your API key and try again."
-        case .failed(.quota)?:
-            return "OpenAI reports no remaining quota for this API key. Check the account's billing and usage limits, then try again."
-        case .failed(.invalidRequest)?:
-            return "The TTS service rejected the request. Check the model and voice in Settings and try again."
-        case .failed(.provider)?:
-            return "The TTS service reported an error. Please try again."
-        case .failed(.malformed)?:
-            return Self.noPlayableAudioFailure
+        case .failed(let failure)?:
+            return realtimeFailureMessage(for: failure)
         case .audio?, .ignored?:
             return nil
+        }
+    }
+
+    /// The app-owned message for a failure the provider reported in an event.
+    private func realtimeFailureMessage(for failure: OpenAIRealtimeSpeech.Failure) -> String {
+        switch failure {
+        case .authentication:
+            return "Authentication failed. Check your API key and try again."
+        case .quota:
+            return "OpenAI reports no remaining quota for this API key. Check the account's billing and usage limits, then try again."
+        case .rateLimit:
+            return Self.usageLimitFailure()
+        case .invalidRequest:
+            return "The TTS service rejected the request. Check the model and voice in Settings and try again."
+        case .provider:
+            return "The TTS service reported an error. Please try again."
+        case .malformed:
+            return Self.noPlayableAudioFailure
         }
     }
 

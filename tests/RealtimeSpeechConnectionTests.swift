@@ -50,6 +50,8 @@ final class RealtimeSpeechConnectionTests: XCTestCase {
         XCTAssertEqual(sent.wait(timeout: .now() + 2.0), .success, "The send must complete.")
         XCTAssertNil(sendError.value)
         XCTAssertEqual(server.waitForFirstFrame(timeout: 2.0), .text(event))
+        // The upgrade leaves its 101 on the task. Read as a refusal, it would hide a connection lost later.
+        XCTAssertNil(connection.refusedHandshakeStatus)
         connection.cancel()
     }
 }

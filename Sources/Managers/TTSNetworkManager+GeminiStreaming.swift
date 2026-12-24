@@ -163,7 +163,12 @@ extension TTSNetworkManager {
     func urlSession(_ session: URLSession, dataTask: URLSessionDataTask, didReceive data: Data) {
         let failedGeminiTask = stateQueue.sync { () -> URLSessionDataTask? in
             guard var context = activeRequest, dataTask.taskIdentifier == context.taskIdentifier,
-                  !context.isErrorResponse, !context.refusedResponseFormat else { return nil }
+                  !context.refusedResponseFormat else { return nil }
+            guard !context.isErrorResponse else {
+                context.retainErrorBody(data)
+                activeRequest = context
+                return nil
+            }
             if context.provider == .gemini {
                 guard !context.hasGeminiStreamFailure else { return nil }
                 let failedRequest: (task: URLSessionDataTask, requestGeneration: UInt64)?

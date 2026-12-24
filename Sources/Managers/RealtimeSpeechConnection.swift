@@ -13,6 +13,8 @@ protocol RealtimeSpeechConnection: AnyObject, Sendable {
     func send(_ text: String, completionHandler: @escaping @Sendable (Error?) -> Void)
     /// Delivers the next frame, or the error that ended the connection.
     func receive(completionHandler: @escaping @Sendable (Result<URLSessionWebSocketTask.Message, Error>) -> Void)
+    /// The HTTP status the server refused the handshake with, or nil when it answered none or upgraded.
+    var refusedHandshakeStatus: Int? { get }
     /// Closes the connection. A receive still pending completes with an error afterwards.
     func cancel()
 }
@@ -20,5 +22,11 @@ protocol RealtimeSpeechConnection: AnyObject, Sendable {
 extension URLSessionWebSocketTask: RealtimeSpeechConnection {
     func send(_ text: String, completionHandler: @escaping @Sendable (Error?) -> Void) {
         send(.string(text), completionHandler: completionHandler)
+    }
+
+    /// A refused handshake fails the receive with a URL error, and the answer stays on the task. An
+    /// accepted one leaves its 101 there, which says nothing about how the connection ended later.
+    var refusedHandshakeStatus: Int? {
+        (response as? HTTPURLResponse).map(\.statusCode).flatMap { $0 == 101 ? nil : $0 }
     }
 }

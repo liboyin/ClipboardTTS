@@ -16,6 +16,20 @@ extension TTSNetworkManager {
     /// The single owner of the message shown when the connection itself failed.
     static let unreachableServiceFailure = "Couldn't reach the TTS service. Check your connection and try again."
 
+    /// The message shown when the selected provider needs a key and the app holds none (D51).
+    ///
+    /// It does not claim that no key is saved, because a saved key that could not be read ends here too.
+    static func missingKeyFailure(for provider: APIKeyProvider) -> String {
+        "No \(provider.displayName) API key is available. Add or check the key in Settings and try again."
+    }
+
+    /// The message shown when the provider refuses a request over a rate, usage or spending limit.
+    static func usageLimitFailure(statusCode: Int? = nil) -> String {
+        let status = statusCode.map { " (HTTP \($0))" } ?? ""
+        return "The TTS service refused the request because a usage limit was reached\(status). "
+            + "Wait and try again, or check your account's limits."
+    }
+
     /// The single owner of the message shown when a success response declared a body that is not audio.
     ///
     /// It points at the endpoint rather than inviting a retry, because a request that succeeded and
@@ -123,7 +137,7 @@ extension TTSNetworkManager {
         if let refusedRedirect = context.refusedRedirect {
             return refusedRedirect.failureMessage
         } else if let statusCode = context.responseStatusCode, !(200...299).contains(statusCode) {
-            return userFacingHTTPError(statusCode: statusCode)
+            return userFacingHTTPError(statusCode: statusCode, geminiErrorBody: context.geminiErrorBody)
         } else if context.refusedResponseFormat {
             return Self.unplayableResponseFormatFailure
         } else if context.provider == .gemini && context.hasGeminiStreamFailure {
@@ -158,11 +172,34 @@ extension TTSNetworkManager {
         return declaredFinishReason != "STOP"
     }
 
-    /// Formats an HTTP failure without using any provider-controlled response text.
-    private func userFacingHTTPError(statusCode: Int) -> String {
-        if statusCode == 401 || statusCode == 403 {
-            return "Authentication failed (HTTP \(statusCode)). Check your API key and try again."
+    /// Formats an HTTP failure without quoting any provider-controlled response text.
+    ///
+    /// Gemini answers a bad key, a bad request and an account without billing with the same status 400,
+    /// so only there does the retained body choose the message. A body that names no known cause leaves
+    /// the generic one. A refused Realtime handshake has a status and no body.
+    func userFacingHTTPError(statusCode: Int, geminiErrorBody: Data = Data()) -> String {
+        let authenticationFailure = "Authentication failed (HTTP \(statusCode)). Check your API key and try again."
+        switch statusCode {
+        case 401, 403:
+            return authenticationFailure
+        case 402:
+            return "The account behind this API key has no credit left (HTTP 402). Add credit and try again."
+        case 429:
+            return Self.usageLimitFailure(statusCode: statusCode)
+        default:
+            break
         }
-        return "Speech request failed (HTTP \(statusCode))."
+        switch GeminiErrorCause(errorBody: geminiErrorBody) {
+        case .invalidKey?:
+            return authenticationFailure
+        case .billingRequired?:
+            return "Gemini refused this account (HTTP \(statusCode)). Its free tier may not be available in your country. "
+                + "Check billing in Google AI Studio and try again."
+        case .invalidRequest?:
+            return "The TTS service rejected the request (HTTP \(statusCode)). "
+                + "Check the model and voice in Settings, or try a shorter text."
+        case nil:
+            return "Speech request failed (HTTP \(statusCode))."
+        }
     }
 }

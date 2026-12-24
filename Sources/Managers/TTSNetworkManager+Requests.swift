@@ -85,9 +85,22 @@ extension TTSNetworkManager {
     }
 
     /// Returns whether Custom's two required request values contain meaningful text.
-    func hasNonWhitespaceModelAndVoice(_ settings: RequestSettings) -> Bool {
+    private func hasNonWhitespaceModelAndVoice(_ settings: RequestSettings) -> Bool {
         !settings.model.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
             && !settings.voice.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+    }
+
+    /// The message for a setting the provider cannot do without, or nil when every one has a value.
+    ///
+    /// OpenAI and Gemini authenticate every request, so one without a key could only fail (D51). A Custom
+    /// deployment needs a model and a voice instead: a local server such as Kokoro ignores the key.
+    func missingSettingFailure(in settings: RequestSettings) -> String? {
+        guard settings.provider != .custom else {
+            return hasNonWhitespaceModelAndVoice(settings)
+                ? nil : "Custom TTS requires a model and voice. Update Settings and try again."
+        }
+        let hasKey = !settings.apiKey.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+        return hasKey ? nil : Self.missingKeyFailure(for: settings.provider)
     }
 
     /// Encodes the request body for the provider captured when a speech request starts.

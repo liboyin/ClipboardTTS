@@ -137,6 +137,17 @@ final class TTSNetworkManagerRealtimeTests: MockURLProtocolTestCase {
         )
     }
 
+    func testAFailedResponseOverALimitPointsAtTheAccount() {
+        // WHY: The response fails after a successful handshake, so its event is the only place that
+        // says the account has to wait.
+        assertRealtimeFailure(expectedError: TTSNetworkManager.usageLimitFailure()) { connection in
+            connection.deliverEvent(["type": "response.done", "response": [
+                "status": "failed",
+                "status_details": ["type": "failed", "error": ["type": "tokens", "code": "rate_limit_exceeded"]]
+            ]])
+        }
+    }
+
     func testARejectedRequestPointsAtTheModelAndVoice() {
         // WHY: An unsupported model or voice is the request error a user can fix, and only in Settings.
         assertRealtimeFailure(
@@ -268,7 +279,7 @@ final class TTSNetworkManagerRealtimeTests: MockURLProtocolTestCase {
         manager.updateSettings(baseURL: OpenAIRealtimeSpeech.endpoint, apiKey: "realtime-key",
                                model: "gpt-realtime-2.1-mini", voice: "alloy", selectedProvider: "OpenAI")
 
-        assertTerminalState(of: manager, expectedError: TTSNetworkManager.unreachableServiceFailure) {
+        assertTerminalState(of: manager, expectedError: "Speech request failed (HTTP 500).") {
             manager.streamTTS(text: "Hello") { _ in }
         }
         wait(for: [handshakeObserved], timeout: 2.0)

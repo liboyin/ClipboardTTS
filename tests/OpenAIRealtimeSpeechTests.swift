@@ -74,6 +74,26 @@ final class OpenAIRealtimeSpeechTests: XCTestCase {
         XCTAssertEqual(classify(["type": "error"]), .failed(.provider))
     }
 
+    func testAFailedResponseIsExplainedByTheSameIdentifiersAsAnErrorEvent() {
+        // WHY: A failed response carries its error in `status_details`. Read as a bare failure, an
+        // account over its limit is told to try again, which cannot help.
+        func failed(_ error: [String: Any]?) -> OpenAIRealtimeSpeech.ServerEvent {
+            classify(["type": "response.done",
+                      "response": ["status": "failed", "status_details": ["type": "failed", "error": error as Any]]])
+        }
+        XCTAssertEqual(failed(["type": "insufficient_quota"]), .failed(.quota))
+        XCTAssertEqual(failed(["code": "insufficient_quota"]), .failed(.quota))
+        XCTAssertEqual(failed(["type": "tokens", "code": "rate_limit_exceeded"]), .failed(.rateLimit))
+        XCTAssertEqual(failed(["type": "invalid_request_error", "code": "invalid_api_key"]), .failed(.authentication))
+        XCTAssertEqual(failed(["type": "invalid_request_error"]), .failed(.invalidRequest))
+        XCTAssertEqual(failed(["type": "server_error"]), .failed(.provider))
+        XCTAssertEqual(classify(["type": "error", "error": ["code": "rate_limit_exceeded"]]), .failed(.rateLimit))
+        // WHY: Only a failed response documents an error. One in a cancelled response explains nothing.
+        XCTAssertEqual(classify(["type": "response.done", "response": [
+            "status": "cancelled", "status_details": ["error": ["type": "insufficient_quota"]]
+        ]]), .failed(.provider))
+    }
+
     func testAnEventWithoutAReadableTypeIsMalformed() {
         XCTAssertEqual(OpenAIRealtimeSpeech.classify(Data("not json".utf8)), .failed(.malformed))
         XCTAssertEqual(OpenAIRealtimeSpeech.classify(Data("[1, 2]".utf8)), .failed(.malformed))

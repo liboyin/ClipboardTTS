@@ -10,7 +10,7 @@ final class TTSNetworkManagerRetryBoundaryTests: MockURLProtocolTestCase {
         let cases: [(statusCode: Int?, expectedError: String)] = [
             (401, "Authentication failed (HTTP 401). Check your API key and try again."),
             (403, "Authentication failed (HTTP 403). Check your API key and try again."),
-            (429, "Speech request failed (HTTP 429)."),
+            (429, TTSNetworkManager.usageLimitFailure(statusCode: 429)),
             (503, "Speech request failed (HTTP 503)."),
             (nil, "Couldn't reach the TTS service. Check your connection and try again.")
         ]

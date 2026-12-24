@@ -27,6 +27,7 @@ final class ScriptedRealtimeConnection: RealtimeSpeechConnection, @unchecked Sen
     private struct State {
         var isResumed = false
         var isCancelled = false
+        var refusedHandshakeStatus: Int?
         var sentFrames: [String] = []
         var queuedResults: [Result<URLSessionWebSocketTask.Message, Error>] = []
         var pendingReceive: Receive?
@@ -39,6 +40,7 @@ final class ScriptedRealtimeConnection: RealtimeSpeechConnection, @unchecked Sen
 
     var isResumed: Bool { state.withValue { $0.isResumed } }
     var isCancelled: Bool { state.withValue { $0.isCancelled } }
+    var refusedHandshakeStatus: Int? { state.withValue { $0.refusedHandshakeStatus } }
     /// Every text frame the manager sent, in send order.
     var sentFrames: [String] { state.withValue { $0.sentFrames } }
     /// The sent frames decoded as JSON objects.
@@ -98,6 +100,13 @@ final class ScriptedRealtimeConnection: RealtimeSpeechConnection, @unchecked Sen
         if let pending {
             deliveryQueue.async { pending(result) }
         }
+    }
+
+    /// Fails the connection before any frame, as a server does that answers the handshake with `status`,
+    /// or that never answers when it is nil.
+    func refuseHandshake(status: Int?) {
+        state.withValue { $0.refusedHandshakeStatus = status }
+        deliver(.failure(URLError(status == nil ? .cannotConnectToHost : .badServerResponse)))
     }
 
     /// Queues one server event, encoded as the JSON text frame the API sends.

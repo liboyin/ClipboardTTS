@@ -263,8 +263,11 @@ final class TTSNetworkManagerTests: MockURLProtocolTestCase {
         // the first launch after the update would still request a speech model the Realtime API
         // rejects, and Settings would show it as configured.
         let defaults = makeOwnedDefaults([SettingsKeys.openAIModel: "tts-1", SettingsKeys.openAIVoice: "nova"])
+        let secretStore = InMemorySecretStore()
+        try secretStore.saveSecret("openai-key", for: .openAI)
         let connections = ScriptedRealtimeConnections()
-        let manager = TestNetworkFactory.makeManager(defaults: defaults, realtimeConnections: connections)
+        let manager = TestNetworkFactory.makeManager(secretStore: secretStore, defaults: defaults,
+                                                     realtimeConnections: connections)
 
         manager.streamTTS(text: "test") { _ in }
 

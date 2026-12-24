@@ -100,8 +100,7 @@ final class TTSNetworkManagerRedirectTests: MockURLProtocolTestCase {
     func testAForeignOriginRedirectOfARealtimeHandshakeIsRefusedWithoutBeingRecordedAsSpeech() {
         // WHY: The handshake carries the key to OpenAI's own origin, so it answers to the same
         // destination rule. It is not the active data task, so the refusal must not be recorded
-        // against one: the Realtime request reports the failed handshake itself, as a lost
-        // connection.
+        // against one: the Realtime request reports the failed handshake itself.
         let manager = makeCustomManager()
         let task = makeUnstartedRealtimeHandshake(on: manager)
 

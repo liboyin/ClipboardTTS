@@ -113,6 +113,8 @@ final class TTSNetworkManager: NSObject, ObservableObject, URLSessionDataDelegat
         /// The most recent `finishReason` a Gemini candidate declared, retained because only an
         /// explicit non-`STOP` reason distinguishes a provider-truncated stream from a normal end.
         var geminiDeclaredFinishReason: String?
+        /// The start of a rejected Gemini request's body, which `retainErrorBody` bounds.
+        var geminiErrorBody = Data()
         var providerAudioByteCount = 0
         /// How many Realtime frames this request has accounted for, which is what a silence check compares.
         var realtimeFrameCount = 0

@@ -92,6 +92,8 @@ enum OpenAIRealtimeSpeech {
         case authentication
         /// The account behind the key has no quota left: it is out of credit or past a usage limit.
         case quota
+        /// The account sent more than its rate limit allows for now.
+        case rateLimit
         /// The provider rejected the request itself, most often its model or voice.
         case invalidRequest
         /// The provider reported a failure of its own.
@@ -116,18 +118,7 @@ enum OpenAIRealtimeSpeech {
             }
             return .audio(audio)
         case "response.done":
-            guard let response = event["response"] as? [String: Any],
-                  let status = response["status"] as? String else {
-                return .failed(.malformed)
-            }
-            switch status {
-            case "completed":
-                return .finished
-            case "incomplete":
-                return .stoppedEarly
-            default:
-                return .failed(.provider)
-            }
+            return classifyEndedResponse(event["response"] as? [String: Any])
         case "error":
             return .failed(failure(from: event["error"] as? [String: Any]))
         default:
@@ -135,7 +126,27 @@ enum OpenAIRealtimeSpeech {
         }
     }
 
+    /// Classifies the `response` of a `response.done`, whose status says how it ended.
+    private static func classifyEndedResponse(_ response: [String: Any]?) -> ServerEvent {
+        switch response?["status"] as? String {
+        case "completed"?:
+            return .finished
+        case "incomplete"?:
+            return .stoppedEarly
+        case "failed"?:
+            let details = response?["status_details"] as? [String: Any]
+            return .failed(failure(from: details?["error"] as? [String: Any]))
+        case nil:
+            return .failed(.malformed)
+        default:
+            return .failed(.provider)
+        }
+    }
+
     /// Reads only the error's code and type, the two fields the API documents as stable identifiers.
+    ///
+    /// An `error` event and the `status_details` of a failed response document the same two fields. No
+    /// failed response was observed live: the codes for a limit are those that OpenAI's HTTP errors use.
     ///
     /// A rejected key arrives as an `error` event with code `invalid_api_key`, never as a handshake
     /// status: the upgrade succeeds and the server then reports and closes (verified 2026-11-02).
@@ -149,8 +160,12 @@ enum OpenAIRealtimeSpeech {
         if error?["code"] as? String == "invalid_api_key" {
             return .authentication
         }
-        if error?["type"] as? String == "insufficient_quota" || error?["code"] as? String == "credit_balance_exhausted" {
+        if error?["type"] as? String == "insufficient_quota"
+            || ["insufficient_quota", "credit_balance_exhausted"].contains(error?["code"] as? String) {
             return .quota
+        }
+        if error?["code"] as? String == "rate_limit_exceeded" {
+            return .rateLimit
         }
         if error?["type"] as? String == "invalid_request_error" {
             return .invalidRequest

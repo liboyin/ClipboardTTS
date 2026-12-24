@@ -136,9 +136,8 @@ extension TTSNetworkManager {
         let requestGeneration = revokeActiveRequest()
         clearLastError(requestGeneration: requestGeneration)
         let settings = requestSettingsSnapshot()
-        guard settings.provider != .custom || hasNonWhitespaceModelAndVoice(settings) else {
-            failRequestBeforeItStarts("Custom TTS requires a model and voice. Update Settings and try again.",
-                                      requestGeneration: requestGeneration, client: client)
+        if let missingSettingFailure = missingSettingFailure(in: settings) {
+            failRequestBeforeItStarts(missingSettingFailure, requestGeneration: requestGeneration, client: client)
             return
         }
         let url: URL
