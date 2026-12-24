@@ -40,6 +40,19 @@ Environment: Apple silicon, macOS 27.2.1, Xcode 27.2 (27B52), SwiftLint 0.65.1, 
 
 Two probes ran outside the repository. A Foundation script showed how `URL(string:)` and `URLRequest` treat whitespace (T5, T6). `codesign -dv` showed the signing flags of the local Release product (T8). T4's provider claims come from Google's API errors reference and from community reports, read on the same day. No live provider run, VoiceOver session, hardware switch or mutation run was performed, so each task marks what remains a hypothesis.
 
+## Full-project review — 2026-12-24
+
+The main agent (Claude) reviewed the whole repository at `6d80973`, at the user's request. It found nothing Blocking. T11 to T13 record its three Non-blocking findings.
+
+Environment: Apple silicon, macOS 27.3.1, Xcode 27.3 (27C47). The gates passed with 462 tests and 97.34% coverage. The same tests passed under Thread Sanitizer without a report. The review sampled the tests, the verifier of the mutation runner and the closed records. It performed no live provider run, VoiceOver session or hardware switch.
+
+These items wait for the user's disposition:
+
+- **Nit:** DESIGN's section on menu tests calls `AppKitMenuAlertPresenter` the one production type that the suite never executes. The coverage gate excludes four adapters. The first line of `.swiftlint.yml` cites wording that AGENTS.md no longer has.
+- **Proposal:** close NB51 (silent realtime responses) as accepted, because ordinary prose showed no silent stretch and DESIGN states the limitation.
+- **Proposal:** narrow S10 (verifier size) to parallel cases in `scripts/verify-mutation-runner.py`. Four shares of its 156 cases took 31 s together, and one run of all cases takes about 99 s.
+- **Proposal:** move DESIGN's Test Harness section beside the test conventions, and most of README's Mutation Testing section into the help text of the runner.
+
 ## Task IDs
 
 S-prefixed IDs mark user-requested streamlining work rather than review findings: S1–S2 originated on 2026-09-24, and S3–S4 were recorded on 2026-09-26 after S2's architecture discussion. Finding IDs preserve the full-project review's numbering; NB26–NB29 and N6 continue that sequence from the 2026-09-18 commit review, and N7 from NB12's gate run, both recorded under Evidence provenance. NB30 came from NB26's mutation run, NB31 from the startup inspection that followed it, NB33–NB41 from S2's review on 2026-09-25 and 2026-09-26, NB42 from NB35's review on 2026-09-26, NB43 from NB40's investigation on 2026-09-28, and NB44–NB45 from the gap review of the D22 sequence on 2026-09-29, NB46–NB47 from the gap review of the NB31/NB18 group on 2026-10-12, and NB48–NB49 and N8–N10 from the gap review of that session's changes on 2026-10-13. NB52–NB54, N11, and simplification proposals S5–S6 come from the 2026-11-03 full-project review above, and NB55–NB60, N12–N13, and S7–S11 from the second review that day, and NB61 from the gap review of NB57, N11, and N12, and B5 and NB62 from the macOS 27 gate run above, NB63 from NB62's analysis, and S12 from S8's implementation on 2026-11-15, and NB64 from S11's verification on 2026-11-16; B5, NB52, NB53, NB57, NB58, NB59, NB61, NB62, NB63, N11, N12, N13, NB56, NB64, S5, S6, S7, S8, S9, S11, and S12 are closed. Severity and readiness are separate: needing a decision does not make a defect non-blocking.
