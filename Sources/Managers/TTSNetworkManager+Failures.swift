@@ -137,7 +137,8 @@ extension TTSNetworkManager {
         if let refusedRedirect = context.refusedRedirect {
             return refusedRedirect.failureMessage
         } else if let statusCode = context.responseStatusCode, !(200...299).contains(statusCode) {
-            return userFacingHTTPError(statusCode: statusCode, geminiErrorBody: context.geminiErrorBody)
+            return userFacingHTTPError(statusCode: statusCode, provider: context.provider,
+                                       geminiErrorBody: context.geminiErrorBody)
         } else if context.refusedResponseFormat {
             return Self.unplayableResponseFormatFailure
         } else if context.provider == .gemini && context.hasGeminiStreamFailure {
@@ -177,13 +178,18 @@ extension TTSNetworkManager {
     /// Gemini answers a bad key, a bad request and an account without billing with the same status 400,
     /// so only there does the retained body choose the message. A body that names no known cause leaves
     /// the generic one. A refused Realtime handshake has a status and no body.
-    func userFacingHTTPError(statusCode: Int, geminiErrorBody: Data = Data()) -> String {
+    ///
+    /// The model is the only part of Gemini's address that the user chooses, so a 404 there names it. A
+    /// Custom server can answer 404 for its address or its model, so that one stays generic.
+    func userFacingHTTPError(statusCode: Int, provider: APIKeyProvider, geminiErrorBody: Data = Data()) -> String {
         let authenticationFailure = "Authentication failed (HTTP \(statusCode)). Check your API key and try again."
         switch statusCode {
         case 401, 403:
             return authenticationFailure
         case 402:
             return "The account behind this API key has no credit left (HTTP 402). Add credit and try again."
+        case 404 where provider == .gemini:
+            return "Gemini couldn't find the model (HTTP 404). Check the model in Settings and try again."
         case 429:
             return Self.usageLimitFailure(statusCode: statusCode)
         default:

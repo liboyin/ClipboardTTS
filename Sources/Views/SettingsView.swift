@@ -70,7 +70,7 @@ struct SettingsView: View {
         case .openAI:
             return OpenAIRealtimeSpeech.endpoint
         case .gemini:
-            return "https://generativelanguage.googleapis.com/v1beta"
+            return TTSNetworkManager.RequestSettings.geminiAPIRoot
         case .custom:
             return apiBaseURL
         }

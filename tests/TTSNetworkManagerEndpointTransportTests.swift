@@ -61,22 +61,13 @@ final class TTSNetworkManagerEndpointTransportTests: MockURLProtocolTestCase {
         // scope's unhandled-request accounting fails the test if any of them creates a request.
         let key = "conspicuous-cleartext-key-4242"
         let refusals = [
-            (endpoint: "http://tts.example.com/v1/audio/speech",
-             provider: "Custom", message: Self.insecureTransportError),
-            (endpoint: "http://192.168.1.10:8080/v1/audio/speech",
-             provider: "Custom", message: Self.insecureTransportError),
-            (endpoint: "http://localhost.example.com/v1/audio/speech",
-             provider: "Custom", message: Self.insecureTransportError),
-            (endpoint: "http://127.0.0.1.example.com/v1/audio/speech",
-             provider: "Custom", message: Self.insecureTransportError),
-            (endpoint: "http://127.0.0.1@example.com/v1/audio/speech",
-             provider: "Custom", message: Self.insecureTransportError),
-            (endpoint: "http://generativelanguage.googleapis.com/v1beta",
-             provider: "Gemini", message: Self.insecureTransportError),
-            (endpoint: "http:///v1/audio/speech",
-             provider: "Custom", message: Self.invalidConfigurationError),
-            (endpoint: "ftp://localhost/v1/audio/speech",
-             provider: "Custom", message: Self.invalidConfigurationError)
+            (endpoint: "http://tts.example.com/v1/audio/speech", message: Self.insecureTransportError),
+            (endpoint: "http://192.168.1.10:8080/v1/audio/speech", message: Self.insecureTransportError),
+            (endpoint: "http://localhost.example.com/v1/audio/speech", message: Self.insecureTransportError),
+            (endpoint: "http://127.0.0.1.example.com/v1/audio/speech", message: Self.insecureTransportError),
+            (endpoint: "http://127.0.0.1@example.com/v1/audio/speech", message: Self.insecureTransportError),
+            (endpoint: "http:///v1/audio/speech", message: Self.invalidConfigurationError),
+            (endpoint: "ftp://localhost/v1/audio/speech", message: Self.invalidConfigurationError)
         ]
 
         for refusal in refusals {
@@ -87,7 +78,7 @@ final class TTSNetworkManagerEndpointTransportTests: MockURLProtocolTestCase {
                 apiKey: key,
                 model: "test-model",
                 voice: "test-voice",
-                selectedProvider: refusal.provider
+                selectedProvider: "Custom"
             )
 
             manager.streamTTS(text: "Speak through \(refusal.endpoint)") { _ in

@@ -53,10 +53,9 @@ extension TTSNetworkManager {
     /// Builds a valid provider endpoint from a settings snapshot, refusing unprotected transport.
     ///
     /// Every speech request resolves its endpoint here, so the transport rule cannot be skipped by
-    /// a provider whose base URL is configurable. The fixed OpenAI and Gemini endpoints are secure
-    /// and pass unchanged. OpenAI always connects to its one Realtime endpoint, whatever base URL a
-    /// caller supplied, so no provider identity a direct caller passes can send the OpenAI key
-    /// elsewhere. Only OpenAI connects over WebSocket, so a WebSocket scheme is malformed for the
+    /// a provider whose base URL is configurable. OpenAI and Gemini always connect to their own fixed,
+    /// secure endpoints, whatever base URL a caller supplied, so nothing a direct caller passes can send
+    /// either key elsewhere. Only OpenAI connects over WebSocket, so a WebSocket scheme is malformed for the
     /// providers that speak HTTP.
     func requestEndpoint(for settings: RequestSettings) -> RequestEndpoint {
         let url: URL?
@@ -66,8 +65,8 @@ extension TTSNetworkManager {
             url = OpenAIRealtimeSpeech.url(model: settings.model)
             schemes = ["wss"]
         case .gemini:
-            url = URL(string: "\(settings.baseURL)/models/\(settings.model):streamGenerateContent?alt=sse")
-            schemes = ["http", "https"]
+            url = Self.geminiURL(model: settings.model)
+            schemes = ["https"]
         case .custom:
             url = URL(string: settings.baseURL)
             schemes = ["http", "https"]
@@ -82,6 +81,16 @@ extension TTSNetworkManager {
             return .insecureTransport
         }
         return .allowed(url)
+    }
+
+    /// Gemini's streaming speech URL for `model`, which stays one path segment whatever it contains.
+    ///
+    /// A typed `/`, `?` or `#` would otherwise change the path or the query, and `:` starts the method name.
+    private static func geminiURL(model: String) -> URL? {
+        let segmentCharacters = CharacterSet.urlPathAllowed.subtracting(CharacterSet(charactersIn: "/:"))
+        return model.addingPercentEncoding(withAllowedCharacters: segmentCharacters).flatMap {
+            URL(string: "\(RequestSettings.geminiAPIRoot)/models/\($0):streamGenerateContent?alt=sse")
+        }
     }
 
     /// Returns whether Custom's two required request values contain meaningful text.

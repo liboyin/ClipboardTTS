@@ -3,9 +3,9 @@ import Foundation
 extension TTSNetworkManager.RequestSettings {
     /// The speech-only OpenAI voices the Realtime API rejects.
     private static let retiredOpenAIVoices: Set = ["fable", "nova", "onyx"]
-    /// Gemini's fixed API root. Its speech path is built per request from the configured model,
-    /// so what is stored here is the root rather than a complete endpoint.
-    private static let geminiAPIRoot = "https://generativelanguage.googleapis.com/v1beta"
+    /// Gemini's fixed API root, and its one declaration. Its speech path is built per request from the
+    /// configured model, so this is the root rather than a complete endpoint.
+    static let geminiAPIRoot = "https://generativelanguage.googleapis.com/v1beta"
 
     /// The configuration a launch resolves for `provider` from `defaults`, carrying the key that
     /// startup's secret path produced.

@@ -163,7 +163,7 @@ extension TTSNetworkManager {
                                         refusedHandshakeStatus: Int?) -> String? {
         switch event {
         case nil:
-            return refusedHandshakeStatus.map { userFacingHTTPError(statusCode: $0) } ?? Self.unreachableServiceFailure
+            return refusedHandshakeStatus.map { userFacingHTTPError(statusCode: $0, provider: .openAI) } ?? Self.unreachableServiceFailure
         case .finished?:
             return containsCompletePCMFrame(audioByteCount) ? nil : Self.noPlayableAudioFailure
         case .stoppedEarly?:

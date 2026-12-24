@@ -45,6 +45,14 @@ final class TTSNetworkManagerFailureCauseTests: MockURLProtocolTestCase {
         }
     }
 
+    func testOnlyAGemini404NamesTheModel() {
+        // WHY: The model is the only part of Gemini's address that the user types. Behind a Custom 404 can
+        // be the address as well, so naming the model there could send the user to the wrong setting.
+        assertFailure(gemini, statusCode: 404, body: Data(),
+                      expected: "Gemini couldn't find the model (HTTP 404). Check the model in Settings and try again.")
+        assertFailure(custom, statusCode: 404, body: Data(), expected: "Speech request failed (HTTP 404).")
+    }
+
     func testAnErrorBodyIsReadAcrossChunksUpToItsMaximum() {
         // WHY: URLSession may split a body anywhere, and a provider decides how long it is. The request
         // must not hold more than its maximum, so an error that does not end within it names no cause.
