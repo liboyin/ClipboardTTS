@@ -39,6 +39,8 @@ DIR (--out)
     symlink among the children the runner owns. The previous results.json and logs are removed before
     the spec is read (claim_output).
 
+    With --jobs, each job has all of this in DIR/jobs/N instead, and DIR holds the merged results.json.
+
 WHAT A RUN TESTS
     The copy holds every indexed path as the working tree holds it, whatever HEAD, an export attribute
     or an assume-unchanged flag says, plus the named untracked files. A path beneath a working-tree
@@ -53,6 +55,14 @@ WHAT A RUN TESTS
     the restored files. If that generation fails, the run stops with exit 2 and no verdict for that
     mutant. If writing a mutant's edits fails, as on a read-only file or a full disk, the runner first
     restores whatever it wrote and then stops the same way.
+
+JOBS (--jobs)
+    Each job is this runner over its own share of the mutants, with its own copy and its own control. A run
+    of one mutant needs no jobs. The runner checks that every job tested the same candidate from the same
+    spec, and that together they judged each selected mutant exactly once. Otherwise it exits 2
+    (merge_jobs). An interrupt is passed on to every job, and the runner waits until each has restored its
+    copy (run_jobs). More jobs make each test run slower, so choose a number that the machine carries: a test
+    that then exceeds one of its own waits reads as a kill.
 
 INTERRUPTS AND DEADLINES
     Once the control begins, SIGINT and SIGTERM, a terminal's Ctrl-C included, stop the running test
@@ -103,11 +113,21 @@ RESULTS
     generation, so the file alone identifies its evidence. Inspect it together with each mutant's log.
 
     It is written however the runner ends once the control has begun, except by a signal the runner does
-    not handle. A run refused before its control writes none.
+    not handle. A run refused before its control writes none. Each finished mutant names its log. A run
+    with jobs adds the exit code, the error, the control and the share of each job, and its results.json is
+    written once the jobs have started, even if one of them was refused.
+
+EVIDENCE (--evidence)
+    A complete run writes each selected mutant with its replacement and its verdict to FILE, in the form
+    that a completion record holds. A kill quotes one failing assertion, of the first failed test
+    by name, and a path of this machine inside it becomes "<path>". Read each failure before you accept the kill. The replacements
+    are the spec's own text. FILE must lie outside the repository. The evidence of an earlier run at FILE is
+    removed first, and any other file there is refused (claim_evidence).
 """
 
 import argparse
 import contextlib
+import difflib
 import fcntl
 import hashlib
 import json
@@ -136,7 +156,15 @@ STARTED = re.compile(r"^Test Case '-\[([^.\s\]]+)\.([^\s\]]+) ([^\s\]]+)\]' star
 SKIPPED = re.compile(r"^Test Case '-\[([^.\s\]]+)\.([^\s\]]+) ([^\s\]]+)\]' skipped \(", re.MULTILINE)
 SAFE_NAME = re.compile(r"[A-Za-z0-9][A-Za-z0-9._-]*")
 OWNERSHIP_MARKER = ".run-mutants-owned"
-OWNED_CHILDREN = ("copy", "derived-data", "logs", "results.json")
+OWNED_CHILDREN = ("copy", "derived-data", "jobs", "logs", "results.json")
+# A failing assertion as the log states it: the file and line without their directory, the test, and the message.
+FAILURE_LINE = re.compile(r"([^/\s:]+:\d+): error: -\[([^\s\]]+ [^\s\]]+)\] : (.*)")
+# The directory of a file that a compiler's message starts with.
+MESSAGE_DIRECTORY = re.compile(r"^/.*/(?=[^/:]+:\d+:)")
+# An absolute path of this machine inside a message. A URL's path does not start one.
+MACHINE_PATH = re.compile(r"(?<![\w/:.])/(?:Applications|Library|Users|Volumes|opt|private|tmp|usr|var)/[^\s\"'`)\],;]*")
+MESSAGE_LIMIT = 300
+EVIDENCE_HEADING = "Mutation evidence of candidate "
 # A full-bundle test run, build included, took about 50 s from fresh derived data on 2026-09-26 (Xcode
 # 27.0), but a mutant that lets the tests' explicit waits expire, about 577 s if every one did, still ends
 # in a named kill; a run that outlasts all of that is presumed hung.
@@ -249,6 +277,14 @@ def positive_seconds(text):
     value = float(text)
     if not 0 < value < float("inf"):
         raise argparse.ArgumentTypeError(f"{text!r} is not a positive number of seconds")
+    return value
+
+
+def positive_count(text):
+    """Parses a number of jobs."""
+    value = int(text)
+    if value < 1:
+        raise argparse.ArgumentTypeError(f"{text!r} is not a positive number")
     return value
 
 
@@ -626,6 +662,160 @@ def claim_output(out):
         os.close(lock)
 
 
+def without_machine_paths(message):
+    """Returns message fit for a record that is read on other machines: without their paths, and not too long."""
+    message = MACHINE_PATH.sub("<path>", MESSAGE_DIRECTORY.sub("", message))
+    return message if len(message) <= MESSAGE_LIMIT else message[:MESSAGE_LIMIT] + "…"
+
+
+def quoted_failure(log, tests):
+    """Returns the first failing assertion of the first of the failed tests that has one.
+
+    The tests run in random order, so the first assertion of the log would differ between two runs of one mutant.
+    A crash, which only Xcode's summary names, has no assertion.
+    """
+    assertions = {}
+    for line in log.splitlines():
+        if failure := FAILURE_LINE.search(line):
+            place, test, message = failure.groups()
+            assertions.setdefault(test, f"{test} ({place}): {without_machine_paths(message)}")
+    quoted = next((assertions[test] for test in tests if test in assertions), None)
+    return quoted or f"{tests[0]}: no assertion failed; Xcode's summary names the test"
+
+
+def replacement(edit):
+    """Returns the lines that one edit removes and adds, each in the order of its text."""
+    old, new = edit["old"].splitlines(), edit["new"].splitlines()
+    changed = [line for line in list(difflib.unified_diff(old, new, lineterm="", n=0))[2:] if not line.startswith("@@")]
+    # Text that differs only in its line endings has no line of its own to show.
+    return changed or [f"-{json.dumps(edit['old'])}", f"+{json.dumps(edit['new'])}"]
+
+
+def evidence_text(report, mutants, out):
+    """Returns the evidence of a complete run in the form a completion record holds.
+
+    Every selected mutant is there with its exact replacement, whatever its verdict. A kill quotes one failing
+    assertion; one that only Xcode's summary names, such as a crash, says so. Nothing names a directory of
+    this machine, because records are read elsewhere: messages lose such paths, and a log is named by its file.
+    """
+    lines = [f"{EVIDENCE_HEADING}{report['head']}", f"target digest: {report['target_sha256']}",
+             f"tests: {', '.join(report['tests'])}", f"control: {report['control']['verdict']}"]
+    edits = {mutant["name"]: mutant["edits"] for mutant in mutants}
+    for result in report["mutants"]:
+        lines += ["", f"mutant: {result['name']}"]
+        for edit in edits[result["name"]]:
+            lines.append(f"in {edit['path']}")
+            lines += [line.rstrip() for line in replacement(edit)]
+        if result["verdict"] == "KILLED":
+            detail = quoted_failure(read_log(out / result["log"]), result["details"])
+        else:
+            detail = "; ".join(map(without_machine_paths, result["details"]))
+        lines.append(f"{result['verdict']}: {detail}" if detail else result["verdict"])
+    return "\n".join(lines) + "\n"
+
+
+def claim_evidence(path, repo):
+    """Removes the evidence of an earlier run at path, and refuses a path that holds anything else.
+
+    An earlier run's evidence must never read as this one's, and a mistyped path must never cost another file.
+    """
+    if lies_within(path.parent, repo):
+        raise RunnerError("--evidence must lie outside the repository")
+    if not path.parent.is_dir():
+        raise RunnerError(f"the directory of --evidence {path} does not exist")
+    if path.is_symlink() or (path.exists() and not (
+            path.is_file() and path.read_bytes().startswith(EVIDENCE_HEADING.encode()))):
+        raise RunnerError(f"--evidence {path} exists and was not written by this runner")
+    path.unlink(missing_ok=True)
+
+
+def job_commands(args, out, names):
+    """Returns the command of each job: this script over its own share of names, in a directory of its own."""
+    count = min(args.jobs, len(names))
+    return [[sys.executable, str(pathlib.Path(__file__).resolve()), args.spec, "--out", str(out / "jobs" / str(job + 1)),
+             "--test-deadline", repr(args.test_deadline), "--tool-deadline", repr(args.tool_deadline),
+             "--xcodebuild", args.xcodebuild, "--xcodegen", args.xcodegen, "--only", *names[job::count]]
+            for job in range(count)]
+
+
+def run_jobs(commands, interrupts):
+    """Runs every command to its end, and returns their exit codes.
+
+    A job stops its own test tool and restores its own copy, so an interrupt is passed on to each job and all of
+    them are waited for. A job that cannot be started stops the others the same way before the error is raised.
+    """
+    try:
+        for command in commands:
+            if interrupts.received:
+                break
+            interrupts.processes.append(subprocess.Popen(command))
+            if interrupts.received:  # it arrived while this job was not yet listed
+                interrupts.stop()
+    except OSError:
+        interrupts.stop()
+        raise
+    finally:
+        for process in interrupts.processes:
+            process.wait()
+    return [process.returncode for process in interrupts.processes]
+
+
+def merge_jobs(report, out, codes, count):
+    """Adds the jobs' results to report, which describes the whole run, and returns it.
+
+    The run is complete only if every job was, each tested the same candidate from the same spec, and together they
+    judged every selected mutant exactly once. Anything else is an error, whatever the mutants' verdicts are.
+    """
+    problems, results = [], []
+    for job in range(1, count + 1):
+        path = out / "jobs" / str(job) / "results.json"
+        code = codes[job - 1] if job <= len(codes) else None
+        if not path.is_file():
+            problems.append(f"job {job} left no results" + (f" and exited {code}" if code is not None else ""))
+            continue
+        part = json.loads(path.read_text())
+        report["jobs"].append({key: part[key] for key in ("exit", "error", "control", "selected")})
+        if not part["complete"] or code != part["exit"]:
+            problems.append(f"job {job} did not finish: {part['error'] or f'it exited {code}'}")
+        changed = [key for key in ("head", "spec_sha256", "tests", "deadlines") if part[key] != report[key]]
+        if part["target_sha256"] != report.setdefault("target_sha256", part["target_sha256"]):
+            changed.append("target_sha256")
+        if changed:
+            problems.append(f"job {job} tested another candidate: {', '.join(changed)} differs")
+        report["control"] = report["control"] or part["control"]
+        results += [{**result, "log": f"jobs/{job}/{result['log']}"} for result in part["mutants"]]
+    order = {name: index for index, name in enumerate(report["selected"])}
+    report["mutants"] = sorted(results, key=lambda result: order.get(result["name"], len(order)))
+    if not problems and [result["name"] for result in report["mutants"]] != report["selected"]:
+        problems.append("the jobs did not judge every selected mutant exactly once")
+    if problems:
+        report.update(exit=2, error="; ".join(problems))
+    else:
+        report.update(complete=True, exit=1 if any(is_unjudged(r) for r in results) else 0, error=None)
+    return report
+
+
+def is_unjudged(result):
+    return result["verdict"] in ("NO-VERDICT", "NO-TESTS", "FAILED-UNNAMED")
+
+
+class JobInterrupts:
+    """Records SIGINT and SIGTERM and passes a stop on to every running job, without raising anywhere."""
+
+    def __init__(self):
+        self.received = []
+        self.processes = []
+
+    def __call__(self, signum, _frame):
+        self.received.append(signum)
+        self.stop()
+
+    def stop(self):
+        for process in self.processes:
+            if process.poll() is None:
+                process.terminate()
+
+
 class Interrupts:
     """Records SIGINT and SIGTERM and stops the running test tool, without raising anywhere.
 
@@ -650,6 +840,10 @@ def main(argv=None):
     parser.add_argument("spec", help="the JSON file that names the mutants")
     parser.add_argument("--out", required=True, metavar="DIR", help="the directory for the copy, the logs and the results")
     parser.add_argument("--only", nargs="+", default=None, metavar="NAME", help="run only these mutants")
+    parser.add_argument("--jobs", type=positive_count, default=1, metavar="N",
+                        help="run the mutants over up to this many copies at the same time (default %(default)d)")
+    parser.add_argument("--evidence", type=pathlib.Path, default=None, metavar="FILE",
+                        help="write the replacements and failures of a complete run to this file")
     parser.add_argument("--test-deadline", type=positive_seconds, default=TEST_DEADLINE, metavar="SECONDS",
                         help="stop a test run, build included, still going after this long (default %(default)g)")
     parser.add_argument("--xcodebuild", default="xcodebuild", help=argparse.SUPPRESS)
@@ -673,8 +867,12 @@ def main(argv=None):
                 raise RunnerError("--out must not contain the repository")
             # Artifacts from an earlier invocation must never read as this one's evidence.
             ownership.enter_context(claim_output(out))
-            if (out / "logs").exists():
-                shutil.rmtree(out / "logs")
+            for earlier in ("logs", "jobs"):
+                if (out / earlier).exists():
+                    shutil.rmtree(out / earlier)
+            evidence = args.evidence and args.evidence.parent.resolve() / args.evidence.name
+            if evidence:
+                claim_evidence(evidence, repo)
             spec_bytes = pathlib.Path(args.spec).read_bytes()
             spec = load_spec(spec_bytes)
             mutants = spec["mutants"]
@@ -685,19 +883,49 @@ def main(argv=None):
                 mutants = [m for m in mutants if m["name"] in args.only]
             tests = spec.get("tests") or ["ClipboardTTSAppTests"]
             copy, derived_data, logs = out / "copy", out / "derived-data", out / "logs"
-            logs.mkdir(parents=True, exist_ok=True)
-            build_copy(repo, copy, spec.get("untracked", []))
-            # The target state is identified before generation adds files or any mutant is written.
             report = {"complete": False, "exit": 1, "error": "the runner raised an unexpected exception",
                       "head": git(repo, "rev-parse", "HEAD").stdout.decode().strip(),
-                      "spec_sha256": hashlib.sha256(spec_bytes).hexdigest(), "target_sha256": tree_digest(copy),
+                      "spec_sha256": hashlib.sha256(spec_bytes).hexdigest(),
                       "tests": tests, "selected": [m["name"] for m in mutants],
                       "deadlines": {"test_run": args.test_deadline, "short_tool": args.tool_deadline},
                       "control": None, "mutants": []}
-            plans = plan_edits(copy, mutants)
+            in_jobs = args.jobs > 1 and len(mutants) > 1
+            if not in_jobs:
+                logs.mkdir(parents=True, exist_ok=True)
+                build_copy(repo, copy, spec.get("untracked", []))
+                # The target state is identified before generation adds files or any mutant is written.
+                report["target_sha256"] = tree_digest(copy)
+                plans = plan_edits(copy, mutants)
         except (RunnerError, subprocess.CalledProcessError, ValueError, OSError) as error:
             print(f"error: {describe(error)}", file=sys.stderr)
             return 2
+
+        def finish():
+            """Writes what the run left, and returns its exit code. Only a complete run leaves evidence."""
+            if evidence and report["complete"]:
+                try:
+                    evidence.write_text(evidence_text(report, mutants, out), encoding="utf-8")
+                except OSError as error:
+                    report.update(complete=False, exit=2, error=f"the evidence could not be written: {error}")
+                    print(f"error: {report['error']}", file=sys.stderr)
+            (out / "results.json").write_text(json.dumps(report, indent=2) + "\n")
+            return report["exit"]
+
+        if in_jobs:
+            job_interrupts = JobInterrupts()
+            signal.signal(signal.SIGINT, job_interrupts)
+            signal.signal(signal.SIGTERM, job_interrupts)
+            report["jobs"] = []
+            commands = job_commands(args, out, report["selected"])
+            try:
+                merge_jobs(report, out, run_jobs(commands, job_interrupts), len(commands))
+            except OSError as error:
+                report.update(exit=2, error=describe(error))
+            if job_interrupts.received:
+                report.update(complete=False, exit=2, error=f"interrupted by signal {job_interrupts.received[0]}")
+            if report["error"]:
+                print(f"error: {report['error']}", file=sys.stderr)
+            return finish()
 
         interrupts = Interrupts()
         signal.signal(signal.SIGINT, interrupts)
@@ -738,16 +966,16 @@ def main(argv=None):
                     unmatched = selectors_without_tests(read_log(logs / f"{mutant['name']}.log"), tests)
                     if unmatched:
                         verdict, details = "NO-TESTS", [f"no test ran for {selector}" for selector in unmatched]
-                report["mutants"].append({"name": mutant["name"], "verdict": verdict, "details": details})
+                report["mutants"].append({"name": mutant["name"], "verdict": verdict, "details": details,
+                                          "log": f"logs/{mutant['name']}.log"})
                 print(f"{mutant['name']}: {verdict} {'; '.join(details)}".rstrip(), flush=True)
-            unjudged = any(r["verdict"] in ("NO-VERDICT", "NO-TESTS", "FAILED-UNNAMED") for r in report["mutants"])
-            report.update(complete=True, exit=1 if unjudged else 0, error=None)
+            report.update(complete=True, exit=1 if any(is_unjudged(r) for r in report["mutants"]) else 0, error=None)
         except (RunnerError, subprocess.CalledProcessError, OSError) as error:
             report.update(exit=2, error=describe(error))
             print(f"error: {report['error']}", file=sys.stderr)
         finally:
             # Written however the runner ends once the control began, except by a signal it does not handle.
-            (out / "results.json").write_text(json.dumps(report, indent=2) + "\n")
+            finish()
         return report["exit"]
 
 if __name__ == "__main__":

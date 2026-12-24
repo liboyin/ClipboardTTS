@@ -277,6 +277,25 @@ elif "SUMMARIZED" in target:  # a test crashes, which only Xcode's own summary n
           "** TEST FAILED **")
 elif "CRASH" in target:
     print("Restarting after unexpected exit, crash, or test timeout\n** TEST FAILED **")
+elif "TALKATIVE" in target:  # a message that holds paths of the machine, which no record may
+    print("/x/Tests/A.swift:9: error: -[ClipboardTTSAppTests.ASuite testGuard] : got (\"/Users/someone/My/File.swift\") "
+          "from https://a.test/usr/x and " + "y" * 400 + "\n/x/Tests/B.swift:7: error: -[ClipboardTTSAppTests.ASuite "
+          "testLater] : later\n** TEST FAILED **")
+elif "MEET" in target:  # finishes only while another one is running too, which one job alone never brings about
+    place = pathlib.Path(os.environ["RUNNER_VERIFY_MEET"])
+    (place / str(os.getpid())).touch()
+    until = time.monotonic() + 20
+    while len(list(place.iterdir())) < 2 and time.monotonic() < until:
+        time.sleep(0.05)
+    print("\t Executed 3 tests, with 0 failures (0 unexpected)")
+    if len(list(place.iterdir())) == 2:
+        print("** TEST SUCCEEDED **")
+elif "STOP_THE_RUN" in target:  # signals the runner that started this one's job
+    job = os.getppid()
+    os.kill(int(os.popen(f"ps -o ppid= -p {job}").read()), signal.SIGTERM)
+    time.sleep(20)  # only a run that failed to stop its jobs waits this out
+    with open(record, "a") as f:
+        f.write(repr(("finished", tests)) + "\n")
 elif "KILL" in target:
     print("/x/Tests/A.swift:9: error: -[ClipboardTTSAppTests.ASuite testGuard] : XCTAssertTrue failed\n** TEST FAILED **")
 elif "BUILD" in target:
@@ -748,6 +767,251 @@ def communicate_or_kill(process, timeout):
         process.kill()
         process.wait()
         raise
+
+
+def originals_in(out):
+    """What each job's copy holds in the mutated file."""
+    return {path.parts[-4]: path.read_text() for path in sorted(out.glob("jobs/*/copy/Sources/Target.swift"))}
+
+
+@case
+def jobs_judge_every_mutant_once_in_copies_of_their_own(root):
+    repo, tools = make_repo(root)
+    mutants = [mutant("kill", "KILL"), mutant("survive", "SURVIVOR"), mutant("build", "BUILD"),
+               mutant("summarized", "SUMMARIZED"), mutant("last", "KILL last")]
+    alone = json.loads((run_runner(root, repo, tools, mutants, out=root / "alone")[1] / "results.json").read_text())
+    result, out, runs = run_runner(root, repo, tools, mutants, extra=("--jobs", "2"))
+    assert (result.returncode, result.stderr) == (0, ""), (result.returncode, result.stderr)
+    report = json.loads((out / "results.json").read_text())
+    assert [(r["name"], r["verdict"], r["details"]) for r in report["mutants"]] == [
+        (r["name"], r["verdict"], r["details"]) for r in alone["mutants"]], report
+    for key in ("complete", "exit", "error", "head", "spec_sha256", "target_sha256", "tests", "selected", "control"):
+        assert report[key] == alone[key], (key, report[key], alone[key])
+    assert [job["selected"] for job in report["jobs"]] == [["kill", "build", "last"], ["survive", "summarized"]], report
+    # One control for each copy, and each mutant once, in the job that its log names.
+    assert sorted(r[0] for r in runs) == sorted(["let value = ORIGINAL"] * 2 + [
+        f"let value = {new}" for new in ("KILL", "SURVIVOR", "BUILD", "SUMMARIZED", "KILL last")]), runs
+    built_in = {r[2][r[2].index("-derivedDataPath") + 1] for r in runs}
+    assert built_in == {str(out.resolve() / "jobs" / job / "derived-data") for job in ("1", "2")}, built_in
+    assert [r["log"] for r in report["mutants"]] == ["jobs/1/logs/kill.log", "jobs/2/logs/survive.log", "jobs/1/logs/build.log",
+                                                     "jobs/2/logs/summarized.log", "jobs/1/logs/last.log"], report
+    assert all((out / r["log"]).is_file() for r in report["mutants"])
+    assert originals_in(out) == {"1": "let value = ORIGINAL\n", "2": "let value = ORIGINAL\n"}
+
+
+@case
+def jobs_run_at_the_same_time(root):
+    # Each of the two mutants waits for the other one, so a run of one after the other gives neither a verdict.
+    repo, tools = make_repo(root)
+    (root / "meet").mkdir()
+    result, _, _ = run_runner(root, repo, tools, [mutant("one", "MEET one"), mutant("two", "MEET two")],
+                              extra=("--jobs", "2"), env={"RUNNER_VERIFY_MEET": str(root / "meet")})
+    assert result.returncode == 0 and "one: SURVIVED" in result.stdout and "two: SURVIVED" in result.stdout, (
+        result.returncode, result.stdout, result.stderr)
+
+
+@case
+def one_mutant_needs_no_jobs_and_leaves_no_earlier_ones(root):
+    repo, tools = make_repo(root)
+    mutants = [mutant("kill", "KILL"), mutant("survive", "SURVIVOR")]
+    _, out, _ = run_runner(root, repo, tools, mutants, extra=("--jobs", "2"))
+    assert (out / "jobs" / "2" / "results.json").is_file()
+    result, out, runs = run_runner(root, repo, tools, mutants, extra=("--jobs", "2", "--only", "kill"))
+    assert result.returncode == 0 and len(runs) == 2, (result.returncode, result.stderr, runs)
+    assert not (out / "jobs").exists() and (out / "logs" / "kill.log").is_file(), "an earlier run's jobs were left"
+    for jobs in ("0", "-1", "x"):
+        result, _, runs = run_runner(root, repo, tools, mutants, extra=("--jobs", jobs), out=root / "refused")
+        assert result.returncode == 2 and "--jobs" in result.stderr and runs == [], (jobs, result.stderr, runs)
+
+
+@case
+def a_run_with_jobs_fails_like_the_worst_of_them(root):
+    repo, tools = make_repo(root)
+    result, out, _ = run_runner(root, repo, tools, [mutant("kill", "KILL"), mutant("partial", "PARTIAL")], extra=("--jobs", "2"))
+    report = json.loads((out / "results.json").read_text())
+    assert result.returncode == report["exit"] == 1 and report["complete"], (result.returncode, report)
+    repo, tools = make_repo(root / "control", "let value = ORIGINAL // CONTROL_FAILS\n")
+    result, out, runs = run_runner(root / "control", repo, tools, [mutant("kill", "KILL"), mutant("survive", "SURVIVOR")],
+                                   extra=("--jobs", "2"))
+    report = json.loads((out / "results.json").read_text())
+    assert result.returncode == report["exit"] == 2 and not report["complete"] and len(runs) == 2, (result.returncode, runs)
+    assert "job 1 did not finish: the unmutated control did not pass" in result.stderr, result.stderr
+
+
+@case
+def jobs_count_only_if_they_judged_every_mutant_of_one_candidate(root):
+    runner = load_runner()
+    whole = {"complete": False, "exit": 1, "error": "unset", "head": "h", "spec_sha256": "s", "tests": ["T"],
+             "deadlines": {}, "selected": ["a", "b"], "control": None, "mutants": []}
+
+    def merged(first=None, second=None, codes=(0, 0), names=("a", "b")):
+        out = root / str(len(list(root.iterdir())))
+        for job, (name, change) in enumerate(zip(names, (first, second)), 1):
+            part = {**whole, "complete": True, "exit": 0, "error": None, "target_sha256": "t", "selected": [name],
+                    "control": {"verdict": "SURVIVED", "details": []},
+                    "mutants": [{"name": name, "verdict": "KILLED", "details": ["S t"], "log": f"logs/{name}.log"}]}
+            (out / "jobs" / str(job)).mkdir(parents=True)
+            if change != "missing":
+                (out / "jobs" / str(job) / "results.json").write_text(json.dumps({**part, **(change or {})}))
+        report = runner.merge_jobs({**whole, "jobs": []}, out, list(codes), 2)
+        return report["complete"], report["exit"], report["error"]
+
+    assert merged() == (True, 0, None)
+    for arguments, reason in (
+            ({"second": "missing"}, "job 2 left no results and exited 0"),
+            ({"codes": (0,), "second": "missing"}, "job 2 left no results"),
+            ({"second": {"complete": False, "error": "why", "exit": 2}, "codes": (0, 2)}, "job 2 did not finish: why"),
+            ({"codes": (0, 1)}, "job 2 did not finish: it exited 1"),
+            ({"second": {"target_sha256": "other"}}, "job 2 tested another candidate: target_sha256 differs"),
+            ({"first": {"head": "other"}}, "job 1 tested another candidate: head differs"),
+            ({"first": {"spec_sha256": "other"}}, "job 1 tested another candidate: spec_sha256 differs"),
+            ({"names": ("a", "a")}, "did not judge every selected mutant exactly once"),
+            ({"second": {"mutants": []}}, "did not judge every selected mutant exactly once"),
+            ({"names": ("a", "c")}, "did not judge every selected mutant exactly once")):
+        complete, code, error = merged(**arguments)
+        assert (complete, code) == (False, 2) and reason in error, (arguments, complete, code, error)
+
+
+@case
+def an_interrupt_stops_every_job_and_waits_for_its_copy(root):
+    # A signal to the runner alone has to be passed on; a terminal's Ctrl-C reaches every process by itself.
+    for marker, number in (("STOP_THE_RUN", signal.SIGTERM), ("GROUPINT", signal.SIGINT)):
+        base = root / marker
+        repo, tools = make_repo(base)
+        result, out, runs = run_runner(base, repo, tools, [mutant("stop", marker), mutant("stall", "STALL"),
+                                                           mutant("later", "KILL"), mutant("latest", "KILL")],
+                                       extra=("--jobs", "2"), own_session=True)
+        assert result.returncode == 2, (marker, result.returncode, result.stderr)
+        assert not {"finished", "outlived the runner"} & {r[0] for r in runs}, (marker, runs)
+        assert not {"let value = KILL"} & {r[0] for r in runs}, (marker, runs)
+        assert set(originals_in(out).values()) == {"let value = ORIGINAL\n"}, (marker, originals_in(out))
+        report = json.loads((out / "results.json").read_text())
+        # The jobs say on stderr that they were interrupted, so only the report shows that the runner says it too.
+        assert (report["complete"], report["exit"], report["error"]) == (
+            False, 2, f"interrupted by signal {int(number)}"), (marker, report)
+
+
+@case
+def a_job_that_cannot_start_stops_the_others(root):
+    runner = load_runner()
+    mark, ready = root / "stopped", root / "ready"
+    script = root / "job.py"
+    script.write_text("import pathlib, signal, sys, time\n"
+                      "def stop(*_):\n    time.sleep(0.3)\n    pathlib.Path(sys.argv[1]).touch()\n    sys.exit(2)\n"
+                      "signal.signal(signal.SIGTERM, stop)\npathlib.Path(sys.argv[2]).touch()\ntime.sleep(20)\n")
+
+    def commands():
+        yield [sys.executable, str(script), str(mark), str(ready)]
+        while not ready.exists():
+            time.sleep(0.02)
+        yield [str(root / "no-such-program")]
+
+    interrupts = runner.JobInterrupts()
+    try:
+        runner.run_jobs(commands(), interrupts)
+        raise AssertionError("the job that cannot start was not reported")
+    except FileNotFoundError:
+        stopped = mark.exists()
+    finally:
+        for process in interrupts.processes:
+            process.kill()
+            process.wait()
+    assert stopped, "the job that had started was not stopped and waited for"
+
+
+@case
+def evidence_holds_every_replacement_and_failure_without_a_path_of_the_machine(root):
+    repo, tools = make_repo(root)
+    head = subprocess.run(["git", "-C", str(repo), "rev-parse", "HEAD"], check=True, capture_output=True, text=True).stdout.strip()
+    two = {"name": "two", "edits": [{"path": "project.yml", "old": "name: SPEC_ORIGINAL\n", "new": ""},
+                                    {"path": "Sources/Target.swift", "old": "let value = ORIGINAL", "new": "let value = KILL\nlet other = 1"}]}
+    mutants = [two, mutant("survive", "SURVIVOR"), mutant("talk", "TALKATIVE"), mutant("crash", "SUMMARIZED"),
+               mutant("build", "BUILD")]
+    texts = []
+    for name, extra in (("alone", ()), ("jobs", ("--jobs", "3"))):
+        file = root / f"{name}.txt"
+        result, out, _ = run_runner(root, repo, tools, mutants, out=root / name, extra=("--evidence", str(file), *extra))
+        assert result.returncode == 0, (name, result.stderr)
+        texts.append(file.read_text(encoding="utf-8"))
+    target = json.loads((out / "results.json").read_text())["target_sha256"]
+    assert texts[0] == texts[1], "the evidence depends on the number of jobs"
+    message = 'got ("<path>") from https://a.test/usr/x and ' + "y" * 400
+    assert texts[0] == f"""Mutation evidence of candidate {head}
+target digest: {target}
+tests: ClipboardTTSAppTests/ASuite
+control: SURVIVED
+
+mutant: two
+in project.yml
+-name: SPEC_ORIGINAL
+in Sources/Target.swift
+-let value = ORIGINAL
++let value = KILL
++let other = 1
+KILLED: ClipboardTTSAppTests.ASuite testGuard (A.swift:9): XCTAssertTrue failed
+
+mutant: survive
+in Sources/Target.swift
+-ORIGINAL
++SURVIVOR
+SURVIVED
+
+mutant: talk
+in Sources/Target.swift
+-ORIGINAL
++TALKATIVE
+KILLED: ClipboardTTSAppTests.ASuite testGuard (A.swift:9): {message[:300]}…
+
+mutant: crash
+in Sources/Target.swift
+-ORIGINAL
++SUMMARIZED
+KILLED: ClipboardTTSAppTests.ASuite testCrashes: no assertion failed; Xcode's summary names the test
+
+mutant: build
+in Sources/Target.swift
+-ORIGINAL
++BUILD
+BUILD-FAILED: Target.swift:1:1: error: expected declaration
+""", texts[0]
+
+
+@case
+def evidence_quotes_the_same_failure_whatever_order_the_tests_ran_in(_root):
+    runner = load_runner()
+    first, again, second, crash = (
+        "/x/A.swift:1: error: -[M.ASuite testA] : a\n", "/x/A.swift:2: error: -[M.ASuite testA] : again\n",
+        "/x/B.swift:3: error: -[M.BSuite testB] : b\n", "Restarting after unexpected exit\n")
+    for log in (first + again + second + crash, second + crash + first + again):
+        assert runner.quoted_failure(log, ["M.ASuite testA", "M.BSuite testB"]) == "M.ASuite testA (A.swift:1): a", log
+        assert runner.quoted_failure(log, ["M.ACrash testC", "M.BSuite testB"]) == "M.BSuite testB (B.swift:3): b", log
+    assert "no assertion failed" in runner.quoted_failure(crash, ["M.ACrash testC"])
+    shown = runner.replacement({"old": "a\nkeep\nb\n", "new": "a2\nmore\nkeep\nb2\n"})
+    assert shown == ["-a", "+a2", "+more", "-b", "+b2"], shown
+    assert runner.replacement({"old": "a\n", "new": "a"}) == ['-"a\\n"', '+"a"']
+
+
+@case
+def evidence_is_never_stale_and_never_costs_another_file(root):
+    repo, tools = make_repo(root)
+    file, kill = root / "evidence.txt", [mutant("kill", "KILL")]
+    run_runner(root, repo, tools, kill, extra=("--evidence", str(file)))
+    assert file.read_text().startswith("Mutation evidence of candidate "), file.read_text()
+    # An incomplete run, and one refused before its control, leave none, not even the earlier one.
+    result, _, _ = run_runner(root, repo, tools, [mutant("stop", "INTERRUPT")], extra=("--evidence", str(file)))
+    assert result.returncode == 2 and not file.exists(), (result.returncode, result.stderr)
+    run_runner(root, repo, tools, kill, extra=("--evidence", str(file)))
+    result, _, _ = run_runner(root, repo, tools, kill, extra=("--evidence", str(file), "--only", "unknown"))
+    assert result.returncode == 2 and not file.exists(), (result.returncode, result.stderr)
+    file.write_text("notes of mine")
+    link = root / "link.txt"
+    link.symlink_to(root / "nowhere.txt")
+    for path, reason in ((file, "was not written by this runner"), (link, "was not written by this runner"),
+                         (root, "was not written by this runner"), (root / "none" / "e.txt", "does not exist"),
+                         (repo / "e.txt", "must lie outside the repository")):
+        result, _, runs = run_runner(root, repo, tools, kill, extra=("--evidence", str(path)))
+        assert result.returncode == 2 and reason in result.stderr and runs == [], (path, result.stderr, runs)
+    assert file.read_text() == "notes of mine" and link.is_symlink() and not (repo / "e.txt").exists()
 
 
 @case
@@ -1532,8 +1796,9 @@ def a_test_name_outside_the_locale_s_encoding_is_matched_and_reported_exactly(ro
     assert report["complete"] and report["exit"] == 0 and report["control"]["verdict"] == "SURVIVED", report
     assert report["mutants"] == [
         {"name": "kill", "verdict": "KILLED",
-         "details": ["ClipboardTTSAppTests.ASuite testGuard", "ClipboardTTSAppTests.ÉtéΩSuite testOne"]},
-        {"name": "survive", "verdict": "SURVIVED", "details": []}], report
+         "details": ["ClipboardTTSAppTests.ASuite testGuard", "ClipboardTTSAppTests.ÉtéΩSuite testOne"],
+         "log": "logs/kill.log"},
+        {"name": "survive", "verdict": "SURVIVED", "details": [], "log": "logs/survive.log"}], report
 
 
 @case
@@ -1881,7 +2146,7 @@ def a_test_run_past_its_deadline_is_stopped_and_left_unjudged(root):
     assert (out / "copy" / "Sources" / "Target.swift").read_text() == "let value = ORIGINAL\n"
     report = json.loads((out / "results.json").read_text())
     assert report["complete"] and report["exit"] == 1 and report["mutants"][0] == {
-        "name": "stall", "verdict": "NO-VERDICT", "details": [detail]}, report
+        "name": "stall", "verdict": "NO-VERDICT", "details": [detail], "log": "logs/stall.log"}, report
     assert report["deadlines"] == {"test_run": 2.5, "short_tool": 60}, report
 
 
